@@ -72,6 +72,13 @@ Shared albums, partner-shared items and the Locked Folder are separate sources. 
 
 `node test.js` checks the date-from-filename parser and the duplicate finder's trash list. Run it before each release.
 
+## How this repo works
+
+- [`AGENTS.md`](AGENTS.md): the rules for the AI agents that work on this repo.
+- [`docs/`](docs): what the script is for (`PRODUCT.md`), the plan (`ROADMAP.md`), past choices and why (`DECISIONS.md`), and where things stand (`chats/NEXT.md`).
+- [`TODO.md`](TODO.md): small open tasks.
+- `scripts/checks.sh`: runs every check. GitHub runs the same script on each push that changes code.
+
 ## Credits & license
 
 - Original toolkit: [xob0t/Google-Photos-Toolkit](https://github.com/xob0t/Google-Photos-Toolkit) © 2024 xob0t.
