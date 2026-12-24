@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Google Photos Toolkit (patched)
 // @description Bulk organize your media: find space hogs, items not in albums, duplicates, bulk delete. Patched GPTK 3.3.0 + duplicate finder.
-// @version     3.4.1
+// @version     3.4.2
 // @author      xob0t (original); GuerraSa (patches, duplicate finder)
 // @homepageURL https://github.com/GuerraSa/googlephotos-toolkit#readme
 // @supportURL  https://github.com/GuerraSa/googlephotos-toolkit/issues
@@ -19,6 +19,10 @@
 // @noframes
 // ==/UserScript==
 //
+// 3.4.2
+//  - FIX: after a Duplicate Finder scan that failed halfway, "Move to trash" could trash photos from outside the groups.
+//  - FIX: when names and sizes could not be read, "Filename: Exclude", "Description: Exclude" and "Size: Less than" let photos through. The run now stops.
+//  - FIX: the window's footer shows the installed version.
 // 3.4.1
 //  - FIX: Duplicate Finder trashed every copy of a confirmed group when its last "Keep" was un-ticked.
 //  - FIX: a failed album read during "Exclude Albums" returned a partial list, so album photos could be acted on
@@ -60,7 +64,7 @@
 (function () {
   'use strict';
 
-  const GPTK_VERSION = '3.3.0-patch.3';
+  const GPTK_VERSION = '3.4.2';
   const HOMEPAGE = 'https://github.com/xob0t/Google-Photos-Toolkit#readme';
 
   var gptkMainTemplate = (`
@@ -1687,6 +1691,7 @@
           if (failedChunks > 0) {
               log(`${name}: ${failedChunks} request(s) failed, ${failedItems} item(s) were not processed`, 'error');
           }
+          results.failedItems = failedItems; // for a caller that must not go on with a partial answer
           return results;
       }
       /**
@@ -2376,6 +2381,8 @@
       }
       async extendMediaItemsWithMediaInfo(mediaItems) {
           const mediaInfoData = await this.apiUtils.getBatchMediaInfoChunked(mediaItems);
+          // Without its name or size a photo passes "Exclude" and "Less than", and the action would run on it.
+          if (mediaInfoData.failedItems) throw new Error(`Could not read the details of ${mediaInfoData.failedItems} photo(s), so the filters can't be trusted. Nothing was changed. Try again.`);
           const infoByKey = new Map(mediaInfoData.map((info) => [info.mediaKey, info]));
           return mediaItems.map((item) => ({ ...item, ...infoByKey.get(item.mediaKey) }));
       }
@@ -3299,6 +3306,7 @@
         for (const x of r || []) info.set(x.mediaKey, x);
         done += c.length; setStatus(`Reading file names and sizes… ${done.toLocaleString()}/${list.length.toLocaleString()}`, done / list.length);
       });
+      S.groups = []; // they point into the old S.items: if this scan fails from here on, they would name other photos
       S.items = list.map((it, i) => { const m = info.get(it.mediaKey) || {}; return { i, k: it.mediaKey, d: it.dedupKey, thumb: it.thumb, w: it.resWidth, h: it.resHeight,
         t: it.timestamp, tz: it.timezoneOffset ?? m.timezoneOffset ?? 0, up: it.creationTimestamp, video: !!it.duration, fav: !!it.isFavorite,
         name: m.fileName || '', size: m.size ?? null, orig: m.isOriginalQuality, dh: null }; });
@@ -3330,7 +3338,7 @@
       S.status.textContent = `${S.items.length.toLocaleString()} items scanned · ${S.groups.length} groups`;
       scanning = false;
       renderAll();
-    } catch (e) { setStatus('Scan failed: ' + (e.message || e)); console.error(e); }
+    } catch (e) { setStatus('Scan failed: ' + (e.message || e)); renderBar(); console.error(e); }
     finally { scanning = false; }
   }
 

@@ -53,5 +53,46 @@ const pages = async (...args) => {
 
 (async () => {
   await assert.rejects(new Utils().getAllItems(pages), /HTTP 429/, 'a failed page must throw, not return page 1 alone');
-  console.log(`ok: ${Object.keys(cases).length + 3} date cases, 3 trash-list cases, 1 paged-read case`);
+
+  // 4. A scan that fails halfway has already replaced the photo list: the old groups would point at other photos.
+  const scanSrc = between('  async function scan() {', '  function rank(a, b) {');
+  const finder = (api) => new Function('S', 'api', `
+    let scanning = false;
+    const setStatus = () => {}, renderAll = () => {}, renderBar = () => {}, load = () => ({}), console = { error() {} };
+    const lower = (s) => s.toLowerCase(), stemOf = lower, rank = () => 0;
+    const chunks = (list) => [list], pool = async (list, n, f) => { for (const x of list) await f(x); };
+    ${scanSrc} ${toTrashSrc}
+    return { scan, toTrash };`)(S, api);
+  const S = { items: [], groups: [], albums: [{ mediaKey: 'album', title: 'Album' }], status: {}, opts: { source: 'library', type: 'both', same: true } };
+  let library = ['copy1', 'copy2'], albumFails = false;
+  const f = finder(() => ({
+    getItemsByTakenDate: async () => ({ items: library.map((k) => ({ mediaKey: k, dedupKey: k })) }),
+    getBatchMediaInfo: async (keys) => keys.map((k) => ({ mediaKey: k, fileName: k.replace(/\d/, ''), size: 1 })),
+    getAlbumPage: async () => { if (albumFails) throw new Error('HTTP 429'); return { items: [] }; },
+  }));
+  await f.scan();
+  S.groups[0].status = 'dup';
+  assert.deepStrictEqual(f.toTrash().map((x) => x.it.k), ['copy2'], 'a good scan offers the extra copy');
+  library = ['other1', 'keep2', 'copy1', 'copy2'];
+  albumFails = true;
+  await f.scan();
+  assert.deepStrictEqual(f.toTrash().map((x) => x.it.k), [], 'a failed scan must not offer photos from the old groups');
+
+  // 5. Filters on names and sizes: when a details request fails, stop. Without a name, "Filename: Exclude" keeps the photo.
+  const infoSrc = between('async executeWithConcurrency(', 'async copyOneDescriptionFromOther(').replace(/\/\*\*[\s\S]*?\*\//g, '');
+  const batchSrc = infoSrc.slice(0, infoSrc.indexOf('\n      }\n') + 9) + infoSrc.slice(infoSrc.indexOf('async getBatchMediaInfoChunked('));
+  const extendSrc = between('async extendMediaItemsWithMediaInfo(', '/**\n       * Pages through the timeline');
+  const [Info, Core] = new Function('log', 'errorMessage', 'splitArrayIntoChunks', `return [class { ${batchSrc} }, class { ${extendSrc} }]`)(
+    () => {}, String, (list, n) => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, i * n + n)));
+  const details = (fails) => Object.assign(new Core(), { apiUtils: Object.assign(new Info(), { core: { isProcessRunning: true }, infoSize: 1000, maxConcurrentBatchApiReq: 1,
+    api: { getBatchMediaInfo: async (keys) => { if (fails) throw new Error('HTTP 500'); return keys.map((k) => ({ mediaKey: k, fileName: `${k}.jpg` })); } } }) });
+  const photos = [{ mediaKey: 'a' }, { mediaKey: 'b' }];
+  assert.deepStrictEqual((await details(false).extendMediaItemsWithMediaInfo(photos)).map((x) => x.fileName), ['a.jpg', 'b.jpg']);
+  await assert.rejects(details(true).extendMediaItemsWithMediaInfo(photos), /2 photo\(s\)/, 'missing details must stop the run');
+  // Names in a dry run's preview are optional, so that read must not throw.
+  assert.deepStrictEqual([...await details(true).apiUtils.getBatchMediaInfoChunked(photos)], []);
+
+  // 6. The window's footer shows GPTK_VERSION: it must be the version the browser installed.
+  assert.strictEqual(src.match(/GPTK_VERSION = '([^']+)'/)[1], src.match(/@version\s+(\S+)/)[1], 'GPTK_VERSION differs from @version');
+  console.log(`ok: ${Object.keys(cases).length + 3} date cases, 3 trash-list cases, 1 paged-read case, 2 scan cases, 3 photo-details cases, 1 version case`);
 })().catch((e) => { console.error(e); process.exit(1); });
