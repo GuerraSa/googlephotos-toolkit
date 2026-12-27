@@ -19,6 +19,8 @@
 // @noframes
 // ==/UserScript==
 //
+// 3.4.4
+//  - FIX: a confirmed duplicate group whose last "Keep" was un-ticked came back from the next scan still confirmed, with the suggested photo kept and the rest ready for the trash. It now goes back to "To review". If you ever un-ticked a group's last "Keep" in an older version, check the Duplicates tab once after updating: such a group may already be saved as confirmed with the suggested photo.
 // 3.4.3
 //  - FIX: scanning, or changing a "Keep", "Undo" or option, while the Duplicate Finder was moving photos could trash the wrong ones. They are now locked until it ends.
 //  - FIX: Duplicate Finder leaves out a copy that Google stores under the same key as a photo that stays, or as a copy in another group: trashing it would have trashed both. It shows "Stays".
@@ -3378,7 +3380,10 @@
       if (new Set(ids.map(i => stemOf(F[i].name))).size === 1) reasons.add('name');
       const sig = ids.map(i => F[i].d).sort().join(',');
       const g = { ids, reasons: [...reasons], sig, keep: new Set([ids[0]]), status: 'open' };
-      const sv = saved[sig]; if (sv) { g.status = sv.s; if (sv.k) { const k = ids.filter(i => sv.k.includes(F[i].d)); if (k.length) g.keep = new Set(k); } }
+      const sv = saved[sig], k = ids.filter(i => sv?.k?.includes(F[i].d));
+      if (k.length) g.keep = new Set(k);
+      // confirmed but saved with nothing kept: back to review, the suggested Keep is not the owner's choice
+      if (sv && (sv.s !== 'dup' || k.length)) g.status = sv.s;
       return g;
     }).sort((a, b) => (b.reasons.includes('same') - a.reasons.includes('same')) || b.ids.length - a.ids.length);
   }

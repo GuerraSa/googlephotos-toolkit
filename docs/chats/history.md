@@ -2,6 +2,8 @@
 
 What was merged or built, one paragraph each, newest first: pull request, DECISIONS numbers, and how it was checked. `NEXT.md` stays short by moving its finished items here.
 
+**A confirmed duplicate group without a Keep goes back to review (2026-12-27, #7):** un-ticking the last Keep of a confirmed group saved an empty Keep list, and the next scan confirmed the group again with the suggested photo kept, so the other copies were ready for the trash. Such a group now comes back under "To review"; every other saved decision is restored as before. Done by aihub. Checked in `test.js`, which fails on the old code. Not tried on the live site, and not released yet.
+
 **v3.4.3, Duplicate Finder locked while it moves photos (2026-12-27, #4 and #5):** Scan, Keep, Undo and the options are locked until the move ends, and the run uses only what was confirmed at the start. A copy that shares Google's key with a photo that stays, or with a copy in another group, is left out and shown as "Stays". Done by aihub. Checked in `test.js`, which runs the whole Duplicate Finder on a fake page: it fails on the old code and on nine deliberate breakages. Not tried on the live site.
 
 **v3.4.2 (2026-12-24, #2):** a failed Duplicate Finder scan no longer leaves old groups that point at other photos; a run stops when names and sizes can't be read, instead of letting photos past "Exclude" and "Less than"; the footer shows the real version. Checked in `test.js` with fake replies, each test failing on the old code. Not tried on the live site.
