@@ -4,7 +4,7 @@ Last updated: 2026-12-27. **Where we are:** v3.4.2 is the latest version, releas
 
 **Next:**
 
-1. Phase 1 in `docs/ROADMAP.md`.
+1. The open items in `TODO.md`, in order: the photo-safety fixes come before the rest of Phase 1.
 
 How we got here, newest first: `docs/chats/history.md`, and each chat's report in `docs/chats/`.
 
