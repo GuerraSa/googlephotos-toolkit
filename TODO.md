@@ -11,3 +11,6 @@ Small open items: bugs and requests that aren't in a phase of `docs/ROADMAP.md` 
 - [x] Show the real version in the window's footer
   Where: googlephotos-toolkit.user.js:63 (`GPTK_VERSION`), shown at line 408. The footer says 3.3.0-patch.3 while `@version` is 3.4.1.
   Done when: the footer shows the script's own version, and `test.js` fails if it differs from `@version`.
+- [ ] Protect the Duplicate Finder's log against spreadsheet formulas
+  Where: googlephotos-toolkit.user.js:3508 (`downloadLog`). It only doubles quotes, so a photo whose file name starts with `=`, `+`, `-` or `@` puts a cell in the log that a spreadsheet can read as a formula. The metadata export already prevents this in `toCsvValue` (line 1643). Reproduced in Node with a made-up name.
+  Done when: a test downloads a log with such names and those cells start with a single quote, while ordinary names are unchanged.
