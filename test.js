@@ -213,6 +213,33 @@ const pages = async (...args) => {
     const [[, heldBack, removed]] = tiles();
     assert.strictEqual(heldBack, 'tile: Stays', `${when}: a held-back copy is not shown as removed`);
     assert.match(removed, /^tile drop: /, `${when}: the trashed copy is shown as removed`);
+
+    // A confirmed group whose last Keep was un-ticked goes back to review on the next scan; other decisions are restored.
+    library = [photo('v1', 'v1', 200, 1e12), photo('v2', 'v2', 100, 1e12)];
+    const decisions = () => state.groups.map((x) => [x.status, [...x.keep].map((i) => state.items[i].k)]);
+    await button(/^Scan$/).on.click();
+    button(/^Duplicates: keep selected/).on.click();
+    button(/^Duplicates 1$/).on.click();
+    button(/^Keep ✓/).on.click();
+    assert.deepStrictEqual(decisions(), [['dup', []]], `${when}: confirmed, then nothing kept`);
+    await button(/^Scan$/).on.click();
+    assert.deepStrictEqual(decisions(), [['open', ['v1']]], `${when}: nothing kept goes back to review`);
+    button(/^To review 1$/);
+    assert(button(/^Move 0 to trash/).disabled, `${when}: nothing to trash after the rescan`);
+
+    // The fake page's replaceWith does nothing, so the group's first buttons stay in place after a Keep click.
+    button(/^Keep this one/).on.click(); // v2, not the suggested photo
+    button(/^Keep ✓/).on.click(); // un-ticks v1
+    button(/^Duplicates: keep selected/).on.click();
+    await button(/^Scan$/).on.click();
+    assert.deepStrictEqual(decisions(), [['dup', ['v2']]], `${when}: a saved Keep is restored`);
+    assert(!button(/^Move 1 to trash/).disabled, `${when}: its other copy can be trashed`);
+
+    button(/^Duplicates 1$/).on.click();
+    button(/^Keep ✓/).on.click();
+    button(/^Not duplicates$/).on.click();
+    await button(/^Scan$/).on.click();
+    assert.deepStrictEqual(decisions(), [['notdup', ['v1']]], `${when}: "not duplicates" is restored without a Keep`);
   }
-  console.log(`ok: ${Object.keys(cases).length + 3} date cases, 6 trash-list cases, 1 paged-read case, 2 scan cases, 3 photo-details cases, 1 version case, 2 locked-move cases, 1 oldest-date case, 1 shared-key case`);
+  console.log(`ok: ${Object.keys(cases).length + 3} date cases, 6 trash-list cases, 1 paged-read case, 2 scan cases, 3 photo-details cases, 1 version case, 2 locked-move cases, 1 oldest-date case, 1 shared-key case, 1 saved-Keep case`);
 })().catch((e) => { console.error(e); process.exit(1); });

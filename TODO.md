@@ -11,7 +11,7 @@ Small open items: bugs and requests that aren't in a phase of `docs/ROADMAP.md` 
 - [x] Show the real version in the window's footer
   Where: googlephotos-toolkit.user.js:63 (`GPTK_VERSION`), shown at line 408. The footer says 3.3.0-patch.3 while `@version` is 3.4.1.
   Done when: the footer shows the script's own version, and `test.js` fails if it differs from `@version`.
-- [ ] Don't restore a confirmed duplicate group that has no Keep
+- [x] Don't restore a confirmed duplicate group that has no Keep
   Where: googlephotos-toolkit.user.js:3381 (`group()`), plus test.js. Un-ticking the last Keep of a confirmed group saves an empty keep list. The next scan ignores that list and keeps the suggested photo instead, so the other copies are ready for the trash again. From the 2026-12-25 audit, found by reading the code: reproduce it first.
   Done when: a test confirms a group, un-ticks its last Keep, saves and rescans. The group is back under "To review" and `toTrash()` is empty. A saved group with a Keep is still restored as before.
 - [ ] Make a stopped run stay stopped
