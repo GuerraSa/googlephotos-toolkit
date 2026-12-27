@@ -19,6 +19,9 @@
 // @noframes
 // ==/UserScript==
 //
+// Unreleased
+//  - FIX: scanning, or changing a "Keep", "Undo" or option, while the Duplicate Finder was moving photos could trash the wrong ones. They are now locked until it ends.
+//  - FIX: Duplicate Finder leaves out a copy that Google stores under the same key as a photo that stays, or as a copy in another group: trashing it would have trashed both. It shows "Stays".
 // 3.4.2
 //  - FIX: after a Duplicate Finder scan that failed halfway, "Move to trash" could trash photos from outside the groups.
 //  - FIX: when names and sizes could not be read, "Filename: Exclude", "Description: Exclude" and "Size: Less than" let photos through. The run now stops.
@@ -3219,6 +3222,7 @@
   #gpdf .tile .best{color:#188038;font-weight:700}
   #gpdf .tile .kb{border:0;border-top:1px solid #e3e6ea;background:#fafbfc;padding:7px 8px;font:inherit;font-weight:600;cursor:pointer;text-align:left;color:inherit}
   #gpdf .tile.keep .kb{color:#188038}
+  #gpdf .tile .kb:disabled{opacity:.45;cursor:not-allowed}
   #gpdf .pager{display:flex;gap:8px;align-items:center;justify-content:center;margin:10px 0}
   #gpdf .lb{position:fixed;inset:0;background:#000d;display:grid;place-items:center;z-index:2147483001;cursor:zoom-out}
   #gpdf .lb img{max-width:92vw;max-height:88vh}
@@ -3230,7 +3234,7 @@
   /* ------------------------------------------------------------------ state */
   const S = { items: [], groups: [], albums: [], filter: 'open', page: 0, opts: { source: 'library', type: 'both', same: true, moment: true, looks: true, thr: 6 },
     keepAlbums: true, oldestDate: false, log: [] };
-  let root, bar, main, scanning = false;
+  let root, bar, main, scanning = false, applying = false;
   const api = () => W.gptkApi;
 
   function open() {
@@ -3252,9 +3256,10 @@
     const chk = (k, label) => h('label', {}, h('input', { type: 'checkbox', checked: o[k], onchange: e => { o[k] = e.target.checked; } }), label);
     const thr = h('select', { onchange: e => { o.thr = +e.target.value; } }, h('option', { value: 3 }, 'strict'), h('option', { value: 6, selected: true }, 'normal'), h('option', { value: 10 }, 'loose'));
     S.status = h('span', { class: 'muted' });
+    S.scanBtn = h('button', { class: 'btn primary', onclick: scan }, 'Scan');
     return h('div', { class: 'top' }, h('h1', {}, 'Duplicate Finder'), src, type,
       chk('same', 'Same name + size'), chk('moment', 'Same moment'), chk('looks', 'Look-alike'), h('label', {}, 'strictness', thr),
-      h('button', { class: 'btn primary', onclick: scan }, 'Scan'), S.status, h('span', { style: 'flex:1' }),
+      S.scanBtn, S.status, h('span', { style: 'flex:1' }),
       h('button', { class: 'btn', onclick: () => { root.style.display = 'none'; } }, 'Close'));
   }
   async function loadAlbumList() {
@@ -3275,7 +3280,7 @@
     clear(main).append(h('div', { class: 'msg' }, t, frac != null ? h('div', { class: 'prog' }, h('i', { style: `width:${Math.round(frac * 100)}%` })) : null));
   };
   async function scan() {
-    if (scanning) return; scanning = true;
+    if (scanning || applying) return; scanning = true;
     const o = { ...S.opts }, A = api();
     try {
       // 1. items
@@ -3391,19 +3396,28 @@
   /* ------------------------------------------------------------------ render */
   const REASON = { same: ['c-same', 'Same name + size'], moment: ['c-moment', 'Same moment'], looks: ['c-looks', 'Look-alike'], name: ['c-name', 'Same name'] };
   // a confirmed group with nothing kept (last "Keep" un-ticked) is skipped: never trash every copy
-  function toTrash() { const out = []; for (const g of S.groups) if (g.status === 'dup' && g.keep.size) for (const i of g.ids) if (!g.keep.has(i)) out.push({ it: S.items[i], g }); return out; }
+  function toTrash() {
+    const out = []; for (const g of S.groups) if (g.status === 'dup' && g.keep.size) for (const i of g.ids) if (!g.keep.has(i)) out.push({ it: S.items[i], g });
+    // Google trashes by dedupKey: a copy sharing its key with a photo that stays would take that photo along
+    const going = new Set(out.map(x => x.it)), stays = new Set(S.items.filter(it => !going.has(it)).map(it => it.d));
+    // a key that two groups would trash stays too: if one group fails, the other would still trash its copy
+    const groupOf = new Map(); for (const { it, g } of out) { if (groupOf.has(it.d) && groupOf.get(it.d) !== g) stays.add(it.d); groupOf.set(it.d, g); }
+    return out.filter(x => !stays.has(x.it.d));
+  }
   function renderAll() { renderBar(); renderList(); }
   function renderBar() {
     if (!bar) return;
+    S.scanBtn.disabled = applying;
     const c = s => S.groups.filter(g => s === 'all' || g.status === s).length;
     const tab = (k, l) => h('button', { class: 'tab', 'aria-selected': String(S.filter === k), onclick: () => { S.filter = k; S.page = 0; renderAll(); } }, `${l} ${c(k)}`);
-    const tt = toTrash(); const bytes = tt.reduce((s, x) => s + (x.it.size || 0), 0);
+    const tt = toTrash(); S.going = new Set(tt.map(x => x.it)); // renderGroup() labels its photos by this
+    const bytes = tt.reduce((s, x) => s + (x.it.size || 0), 0);
     clear(bar).append(...[tab('open', 'To review'), tab('dup', 'Duplicates'), tab('notdup', 'Not duplicates'), tab('done', 'Removed'), tab('all', 'All'),
       h('span', { style: 'flex:1' }),
-      h('label', { class: 'muted' }, h('input', { type: 'checkbox', checked: S.keepAlbums, onchange: e => { S.keepAlbums = e.target.checked; } }), 'Add kept photo to the albums of removed copies'),
-      h('label', { class: 'muted' }, h('input', { type: 'checkbox', checked: S.oldestDate, onchange: e => { S.oldestDate = e.target.checked; } }), 'Give kept photo the oldest date taken'),
+      h('label', { class: 'muted' }, h('input', { type: 'checkbox', checked: S.keepAlbums, disabled: applying, onchange: e => { S.keepAlbums = e.target.checked; } }), 'Add kept photo to the albums of removed copies'),
+      h('label', { class: 'muted' }, h('input', { type: 'checkbox', checked: S.oldestDate, disabled: applying, onchange: e => { S.oldestDate = e.target.checked; } }), 'Give kept photo the oldest date taken'),
       S.log.length ? h('button', { class: 'btn', onclick: downloadLog }, 'Download log') : null,
-      h('button', { class: 'btn danger', disabled: !tt.length, onclick: apply }, `Move ${tt.length} to trash (${fmtBytes(bytes)})`)].filter(Boolean));
+      h('button', { class: 'btn danger', disabled: applying || !tt.length, onclick: apply }, applying ? 'Moving to trash…' : `Move ${tt.length} to trash (${fmtBytes(bytes)})`)].filter(Boolean));
   }
   function renderList() {
     if (!main || scanning) return;
@@ -3426,15 +3440,15 @@
       h('span', { class: 'muted' }, `${F.length} items`), h('span', { style: 'flex:1' }));
     if (g.status === 'done') head.append(h('span', { class: 'muted' }, 'Extra copies moved to trash'));
     else {
-      head.append(h('button', { class: 'btn', onclick: () => { g.status = g.status === 'notdup' ? 'open' : 'notdup'; persist(); renderAll(); } }, g.status === 'notdup' ? 'Undo "not duplicates"' : 'Not duplicates'));
-      head.append(h('button', { class: g.status === 'dup' ? 'btn' : 'btn primary', onclick: () => { if (!g.keep.size) { alert('Choose at least one to keep.'); return; } g.status = g.status === 'dup' ? 'open' : 'dup'; persist(); renderAll(); } }, g.status === 'dup' ? 'Undo' : 'Duplicates: keep selected'));
+      head.append(h('button', { class: 'btn', disabled: applying, onclick: () => { g.status = g.status === 'notdup' ? 'open' : 'notdup'; persist(); renderAll(); } }, g.status === 'notdup' ? 'Undo "not duplicates"' : 'Not duplicates'));
+      head.append(h('button', { class: g.status === 'dup' ? 'btn' : 'btn primary', disabled: applying, onclick: () => { if (!g.keep.size) { alert('Choose at least one to keep.'); return; } g.status = g.status === 'dup' ? 'open' : 'dup'; persist(); renderAll(); } }, g.status === 'dup' ? 'Undo' : 'Duplicates: keep selected'));
     }
     const tiles = h('div', { class: 'tiles' });
     F.forEach((f, n) => {
-      const id = g.ids[n], keep = g.keep.has(id);
+      const id = g.ids[n], keep = g.keep.has(id), drop = !keep && (g.status === 'done' ? f.trashed : S.going.has(f));
       const albums = [...(S.inAlbums?.get(f.d) || [])].map(a => S.albumTitle[a]).filter(Boolean);
       const best = (cond) => cond ? h('span', { class: 'best' }, ' ▲') : null;
-      tiles.append(h('div', { class: 'tile ' + (g.status === 'notdup' ? '' : keep ? 'keep' : g.status === 'dup' || g.status === 'done' ? 'drop' : '') },
+      tiles.append(h('div', { class: 'tile ' + (g.status === 'notdup' ? '' : keep ? 'keep' : drop ? 'drop' : '') },
         h('img', { src: thumb(f.thumb, 360), alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onclick: () => lightbox(f) }),
         h('div', { class: 'info' },
           h('div', { class: 'nm' }, f.name || '(no name)'),
@@ -3444,8 +3458,8 @@
           f.video ? h('div', { class: 'muted' }, 'Video') : null,
           albums.length ? h('div', { class: 'muted' }, 'Albums: ' + albums.join(', ')) : null,
           h('a', { href: `https://photos.google.com/photo/${f.k}`, target: '_blank', rel: 'noopener', class: 'muted' }, 'Open in Google Photos')),
-        g.status === 'done' ? null : h('button', { class: 'kb', onclick: () => { if (g.keep.has(id)) g.keep.delete(id); else g.keep.add(id); if (g.status === 'notdup') g.status = 'open'; persist(); const fresh = renderGroup(g); el.replaceWith(fresh); renderBar(); } },
-          keep ? 'Keep ✓' : (g.status === 'dup' ? 'Will be trashed' : 'Keep this one'), id === g.ids[0] ? h('span', { class: 'muted' }, '  (suggested)') : null)));
+        g.status === 'done' ? (keep || drop ? null : h('div', { class: 'info' }, 'Stays')) : h('button', { class: 'kb', disabled: applying, onclick: () => { if (g.keep.has(id)) g.keep.delete(id); else g.keep.add(id); if (g.status === 'notdup') g.status = 'open'; persist(); renderBar(); el.replaceWith(renderGroup(g)); } },
+          keep ? 'Keep ✓' : drop ? 'Will be trashed' : g.status === 'dup' ? 'Stays' : 'Keep this one', id === g.ids[0] ? h('span', { class: 'muted' }, '  (suggested)') : null)));
     });
     const el = h('div', { class: 'group ' + g.status }, head, tiles);
     return el;
@@ -3457,33 +3471,39 @@
 
   /* ------------------------------------------------------------------ apply */
   async function apply() {
+    if (applying) return;
     // a running scan has already replaced S.items, so the old groups' indices would point at different photos
     if (scanning) { alert('Wait for the scan to finish.'); return; }
     const tt = toTrash(); if (!tt.length) return;
-    if (S.keepAlbums && S.albumsFailed) { alert('Your album list could not be read, so kept photos cannot be added to the albums of removed copies.\nReload the page and scan again, or untick "Add kept photo to the albums of removed copies".'); return; }
-    const groups = [...new Set(tt.map(x => x.g))];
-    if (!confirm(`Move ${tt.length} duplicate(s) from ${groups.length} group(s) to Google Photos trash?` +
-      (S.keepAlbums ? '\nKept photos will first be added to the albums the removed copies were in.' : '') +
-      (S.oldestDate ? '\nKept photos will get the oldest date taken in their group.' : '') + '\nYou can restore them from the trash for 60 days.')) return;
+    // the run uses only this copy of what is confirmed below, never the live selection or options
+    const { keepAlbums, oldestDate } = S, going = new Set(tt.map(x => x.it));
+    const jobs = [...new Set(tt.map(x => x.g))].map(g => { const all = g.ids.map(i => S.items[i]); return { g, all, keep: [...g.keep].map(i => S.items[i]), drop: all.filter(it => going.has(it)) }; });
+    if (keepAlbums && S.albumsFailed) { alert('Your album list could not be read, so kept photos cannot be added to the albums of removed copies.\nReload the page and scan again, or untick "Add kept photo to the albums of removed copies".'); return; }
+    if (!confirm(`Move ${tt.length} duplicate(s) from ${jobs.length} group(s) to Google Photos trash?` +
+      (keepAlbums ? '\nKept photos will first be added to the albums the removed copies were in.' : '') +
+      (oldestDate ? '\nKept photos will get the oldest date taken in their group.' : '') + '\nYou can restore them from the trash for 60 days.')) return;
     const A = api(); let ok = 0, fail = 0;
-    for (const g of groups) {
-      const keep = [...g.keep].map(i => S.items[i]), drop = g.ids.filter(i => !g.keep.has(i)).map(i => S.items[i]);
-      try {
-        if (S.keepAlbums) {
-          const need = new Set(); drop.forEach(d => (S.inAlbums?.get(d.d) || []).forEach(a => need.add(a)));
-          for (const a of need) { const missing = keep.filter(k => !(S.inAlbums?.get(k.d) || new Set()).has(a)).map(k => k.k); if (missing.length) await A.addItemsToAlbum(missing, a); }
-        }
-        if (S.oldestDate) {
-          const all = [...keep, ...drop].filter(x => x.t); const old = all.reduce((p, c) => (c.t < p.t ? c : p), all[0]);
-          const upd = keep.filter(k => old && k.t > old.t).map(k => ({ dedupKey: k.d, timestampSec: Math.floor(old.t / 1000), timezoneSec: Math.round((old.tz || 0) / 1000) }));
-          if (upd.length) await A.setItemsTimestamp(upd);
-        }
-        await A.moveItemsToTrash(drop.map(d => d.d));
-        g.status = 'done'; ok += drop.length;
-        S.log.push({ at: new Date().toISOString(), kept: keep.map(k => k.name + ' [' + k.k + ']').join(' | '), removed: drop.map(d => d.name + ' [' + d.k + ']').join(' | '), reasons: g.reasons.join(' ') });
-      } catch (e) { fail += drop.length; console.error('[duplicate finder]', e); }
-    }
-    persist(); renderAll();
+    applying = true;
+    try {
+      renderAll(); // shows the controls as locked
+      for (const { g, all, keep, drop } of jobs) {
+        try {
+          if (keepAlbums) {
+            const need = new Set(); drop.forEach(d => (S.inAlbums?.get(d.d) || []).forEach(a => need.add(a)));
+            for (const a of need) { const missing = keep.filter(k => !(S.inAlbums?.get(k.d) || new Set()).has(a)).map(k => k.k); if (missing.length) await A.addItemsToAlbum(missing, a); }
+          }
+          if (oldestDate) {
+            // the whole group: a copy held back by toTrash() can have the oldest date
+            const dated = all.filter(x => x.t); const old = dated.reduce((p, c) => (c.t < p.t ? c : p), dated[0]);
+            const upd = keep.filter(k => old && k.t > old.t).map(k => ({ dedupKey: k.d, timestampSec: Math.floor(old.t / 1000), timezoneSec: Math.round((old.tz || 0) / 1000) }));
+            if (upd.length) await A.setItemsTimestamp(upd);
+          }
+          await A.moveItemsToTrash(drop.map(d => d.d));
+          g.status = 'done'; ok += drop.length; drop.forEach(d => { d.trashed = true; });
+          S.log.push({ at: new Date().toISOString(), kept: keep.map(k => k.name + ' [' + k.k + ']').join(' | '), removed: drop.map(d => d.name + ' [' + d.k + ']').join(' | '), reasons: g.reasons.join(' ') });
+        } catch (e) { fail += drop.length; console.error('[duplicate finder]', e); }
+      }
+    } finally { applying = false; persist(); renderAll(); }
     alert(`Moved ${ok} to trash.` + (fail ? ` ${fail} failed and are still marked as duplicates.` : ''));
   }
   function downloadLog() {

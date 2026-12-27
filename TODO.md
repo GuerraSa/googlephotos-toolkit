@@ -11,3 +11,27 @@ Small open items: bugs and requests that aren't in a phase of `docs/ROADMAP.md` 
 - [x] Show the real version in the window's footer
   Where: googlephotos-toolkit.user.js:63 (`GPTK_VERSION`), shown at line 408. The footer says 3.3.0-patch.3 while `@version` is 3.4.1.
   Done when: the footer shows the script's own version, and `test.js` fails if it differs from `@version`.
+- [ ] Don't restore a confirmed duplicate group that has no Keep
+  Where: googlephotos-toolkit.user.js:3381 (`group()`), plus test.js. Un-ticking the last Keep of a confirmed group saves an empty keep list. The next scan ignores that list and keeps the suggested photo instead, so the other copies are ready for the trash again. From the 2026-12-25 audit, found by reading the code: reproduce it first.
+  Done when: a test confirms a group, un-ticks its last Keep, saves and rescans. The group is back under "To review" and `toTrash()` is empty. A saved group with a Keep is still restored as before.
+- [ ] Make a stopped run stay stopped
+  Where: googlephotos-toolkit.user.js:2483-2539 (`actionWithFilter`), 2564 (`updateUI`), 2898 (`runAction`), 3018-3040 (`refreshAlbums`) and 3049 (Stop), plus test.js. Stop only clears `isProcessRunning`. A new run or an album refresh sets it again, and an old run still waiting on a request then carries on, even if it was trashing. From the audit, found by reading: reproduce it first.
+  Done when: a test stops a trash run during a request, then tries a new run and an album refresh. Both are refused until the old run has ended, the old run sends no more trash requests, and a new run works afterwards.
+- [ ] Never let a filter match a photo whose details are unknown
+  Where: googlephotos-toolkit.user.js:2385 (`extendMediaItemsWithMediaInfo`), 2067, 2080, 2082, 2151 and 2656, plus test.js. A missing size, width or height counts as 0, so "Less than" and the maximums match it. "No location" matches every album, shared-link and Locked Folder item, because those never get location data. From the audit, found by reading: reproduce it first.
+  Done when: tests show that an empty details reply, or one that omits a requested photo, stops the run and says how many are missing. Less Than, Max Width and Max Height skip items with no value. A photo that simply has no description still passes "Description: Exclude". The location filter is hidden for albums, shared links and the Locked Folder. Dry-run previews and metadata export still work when details fail.
+- [ ] Stop on every incomplete read
+  Where: googlephotos-toolkit.user.js:1704 (`getAllItems`), 1730 (`getAllMediaInAlbumWithContext`), 2399 and 2434 (the library readers), 3265 (`loadAlbumList`) and 3282 (`scan()`), plus test.js. The Albums source logs a failed page and continues, and an empty reply in the middle of a list ends it quietly, against DECISIONS #12. From the audit, found by reading: reproduce it first.
+  Done when: tests show that each reader stops on a failed page and on an empty reply to a request that carried a page token. An empty first reply also stops the read for an album listed as having items, but still counts as an empty list elsewhere. The library reader still ends normally when it runs out of photos by date. A duplicate scan stops if names and sizes are still missing after three tries, and creates no new groups.
+- [ ] Protect the Duplicate Finder's log against spreadsheet formulas
+  Where: googlephotos-toolkit.user.js:3509 (`downloadLog`). It only doubles quotes, so a photo whose file name starts with `=`, `+`, `-` or `@` puts a cell in the log that a spreadsheet can read as a formula. The metadata export already prevents this in `toCsvValue` (line 1643). Reproduced in Node with a made-up name.
+  Done when: a test downloads a log with such names and those cells start with a single quote, while ordinary names are unchanged.
+- [ ] Finish Phase 1's tests and check the whole script
+  Where: test.js, scripts/checks.sh:67 and Phase 1 in docs/ROADMAP.md. Do it after the photo-safety fixes above, so the tests don't lock in those bugs.
+  Done when: tests cover each remaining filter and every source with every action (`isActionAllowed`), and each test fails when its code is broken on purpose. `scripts/checks.sh` also runs `node --check googlephotos-toolkit.user.js`. The Phase 1 items are ticked.
+- [ ] Close Phase 0 and correct the documents
+  Where: Phase 0 in docs/ROADMAP.md, docs/chats/NEXT.md, README.md:73 and AGENTS.md:72
+  Done when: Phase 0's CI item is ticked with a link to a merged pull request that passed CI and both reviews, or NEXT.md says what is missing. The test lists match `test.js`, and AGENTS.md:72 says this public repo never uses the owner's machine as a runner.
+- [ ] Publish releases from a version tag (Phase 2)
+  Where: new .github/workflows/release.yml, README.md:71-73 and Phase 2 in docs/ROADMAP.md
+  Done when: the workflow runs only on `vX.Y.Z` tags, fails if the tag differs from `@version`, runs `scripts/checks.sh`, and attaches the script under its current file name. The README gives the steps. The phase is ticked only after the owner has pushed a tag and Tampermonkey offers the update. No agent pushes a tag without the owner's OK.
