@@ -19,7 +19,7 @@ Nothing.
 
 ## Known problems
 
-- v3.4.3 and older: if you un-tick the last Keep of a confirmed duplicate group, the next scan confirms it again with the suggested photo as its Keep, so "Move to trash" would trash the other copies. Until the next version, which fixes this, press **Undo** on the group instead of un-ticking its last Keep.
+- v3.4.3 and older: if you un-tick the last Keep of a confirmed duplicate group, the next scan confirms it again with the suggested photo as its Keep, so "Move to trash" would trash the other copies. Until v3.4.4, which fixes this, press **Undo** on the group instead of un-ticking its last Keep; if it is already un-ticked, tick it again and then press Undo. After updating to v3.4.4, check the Duplicates tab once: a group this already happened to can be saved as confirmed, and the script cannot tell it apart.
 - v3.4.2 and older: scanning again, or changing a Keep, Undo or an option, while the Duplicate Finder is moving photos can trash the wrong ones. Leave its window alone until the final message. v3.4.3 fixes this.
 - v3.4.1 and older have the two trash problems v3.4.2 fixes. Trashed photos can be restored from Google Photos' Trash for 60 days.
 - The script relies on requests Google doesn't document. A change at Google can break it, and `scripts/checks.sh` can't see that.

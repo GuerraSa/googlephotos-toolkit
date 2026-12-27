@@ -20,7 +20,7 @@
 // ==/UserScript==
 //
 // 3.4.4
-//  - FIX: a confirmed duplicate group whose last "Keep" was un-ticked came back from the next scan still confirmed, with the suggested photo kept and the rest ready for the trash. It now goes back to "To review".
+//  - FIX: a confirmed duplicate group whose last "Keep" was un-ticked came back from the next scan still confirmed, with the suggested photo kept and the rest ready for the trash. It now goes back to "To review". If you ever un-ticked a group's last "Keep" in an older version, check the Duplicates tab once after updating: such a group may already be saved as confirmed with the suggested photo.
 // 3.4.3
 //  - FIX: scanning, or changing a "Keep", "Undo" or option, while the Duplicate Finder was moving photos could trash the wrong ones. They are now locked until it ends.
 //  - FIX: Duplicate Finder leaves out a copy that Google stores under the same key as a photo that stays, or as a copy in another group: trashing it would have trashed both. It shows "Stays".
