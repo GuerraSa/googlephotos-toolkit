@@ -10,6 +10,7 @@ How we got here, newest first: `docs/chats/history.md`, and each chat's report i
 
 ## Waiting on the owner
 
+- An OK to release v3.4.4: the fix for a confirmed duplicate group without a Keep is in `main` only.
 - Trying each new version on the real library, with Dry run first: no check can reach Google Photos. v3.4.2 and v3.4.3 have not been tried there yet.
 
 ## Due
