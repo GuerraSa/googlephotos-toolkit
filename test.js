@@ -33,13 +33,18 @@ for (const name of ['holiday.jpg', 'IMG_20231345_120000.jpg', 'IMG_20230230.jpg'
 }
 
 // 2. Duplicate Finder trash list: a confirmed group with nothing kept must never trash every copy.
-const toTrashSrc = src.split('\n').find((l) => l.trim().startsWith('function toTrash()'));
+const toTrashSrc = between('function toTrash()', 'function renderAll()');
 const toTrash = (S) => new Function('S', `${toTrashSrc}; return toTrash();`)(S);
-const items = [{ k: 'a' }, { k: 'b' }, { k: 'c' }];
+const items = [{ k: 'a', d: 'A' }, { k: 'b', d: 'B' }, { k: 'c', d: 'C' }];
 const g = (status, keep) => ({ ids: [0, 1, 2], status, keep: new Set(keep) });
 assert.deepStrictEqual(toTrash({ items, groups: [g('dup', [0])] }).map((x) => x.it.k), ['b', 'c']);
 assert.deepStrictEqual(toTrash({ items, groups: [g('dup', [])] }), [], 'empty keep must trash nothing');
 assert.deepStrictEqual(toTrash({ items, groups: [g('open', [0]), g('notdup', [0])] }), []);
+// Google trashes by dedupKey, so a copy that shares its key with a photo that stays must stay too.
+assert.deepStrictEqual(toTrash({ items: [...items, { k: 'a2', d: 'A' }], groups: [{ ...g('dup', [0]), ids: [0, 1, 3] }] }).map((x) => x.it.k), ['b'], 'same key as the kept photo');
+assert.deepStrictEqual(toTrash({ items: [...items, { k: 'loose', d: 'B' }], groups: [g('dup', [0])] }).map((x) => x.it.k), ['c'], 'same key as a photo in no group');
+// Two groups that would trash the same key: if one fails, the other must not trash its copy.
+assert.deepStrictEqual(toTrash({ items: [...items, { k: 'e', d: 'E' }, { k: 'b2', d: 'B' }], groups: [g('dup', [0]), { ...g('dup', [3]), ids: [3, 4] }] }).map((x) => x.it.k), ['c'], 'same key as a copy in another group');
 
 // 3. Paged reads: a failed page must stop the run, not return a partial list
 //    (a partial "Exclude Albums" list would let Move to Trash hit photos that are in albums).
@@ -57,7 +62,7 @@ const pages = async (...args) => {
   // 4. A scan that fails halfway has already replaced the photo list: the old groups would point at other photos.
   const scanSrc = between('  async function scan() {', '  function rank(a, b) {');
   const finder = (api) => new Function('S', 'api', `
-    let scanning = false;
+    let scanning = false, applying = false;
     const setStatus = () => {}, renderAll = () => {}, renderBar = () => {}, load = () => ({}), console = { error() {} };
     const lower = (s) => s.toLowerCase(), stemOf = lower, rank = () => 0;
     const chunks = (list) => [list], pool = async (list, n, f) => { for (const x of list) await f(x); };
@@ -94,5 +99,120 @@ const pages = async (...args) => {
 
   // 6. The window's footer shows GPTK_VERSION: it must be the version the browser installed.
   assert.strictEqual(src.match(/GPTK_VERSION = '([^']+)'/)[1], src.match(/@version\s+(\S+)/)[1], 'GPTK_VERSION differs from @version');
-  console.log(`ok: ${Object.keys(cases).length + 3} date cases, 3 trash-list cases, 1 paged-read case, 2 scan cases, 3 photo-details cases, 1 version case`);
+
+  // 7. While photos are moving to the trash, only what was confirmed at the start counts, whatever is clicked meanwhile.
+  //    Runs the whole Duplicate Finder on a fake page, through its real buttons.
+  const finderSrc = between('const W = typeof unsafeWindow', '/* ------------------------------------------------------------------ launcher */');
+  class El {
+    constructor(tag) { Object.assign(this, { tag, nodeType: 1, kids: [], on: {}, style: {}, className: '' }); }
+    append(...kids) { for (const kid of kids) { if (kid instanceof El) kid.parent = this; this.kids.push(kid); } }
+    get firstChild() { return this.kids[0]; }
+    remove() { this.parent.kids.splice(this.parent.kids.indexOf(this), 1); }
+    replaceWith() {}
+    setAttribute(k, v) { this[k] = k === 'disabled' || k === 'checked' ? true : v; }
+    addEventListener(type, f) { this.on[type] = f; }
+    getContext() { return {}; }
+  }
+  const all = (el) => (el instanceof El ? [el, ...el.kids.flatMap(all)] : []);
+  const text = (el) => (el instanceof El ? el.kids.map(text).join('') : el);
+  const photo = (mediaKey, dedupKey, px, timestamp) => ({ mediaKey, dedupKey, resWidth: px, resHeight: px, timestamp });
+  const heldBackOldest = [photo('z1', 'z1', 200, Date.UTC(2020, 0)), photo('z2', 'z2', 100, Date.UTC(2015, 0)), photo('z3', 'z1', 100, Date.UTC(2010, 0))]; // z3 has z1's key
+  const sharedByGroups = ['x1', 'x2', 'x3', 'y1', 'y2', 'y3'].map((k) => photo(k, k[1] === '2' ? 'shared' : k, 100, 1e12)); // x2 and y2 have one key
+  const fakeLibrary = [photo('x1', 'x1', 100, 1e12), photo('x2', 'x2', 100, 1e12), photo('x3', 'x1', 100, 1e12), // x3 has x1's key
+    photo('y1', 'y1', 200, 2e12), photo('y2', 'y2', 100, 1e12)];
+  for (const succeeds of [true, false]) {
+    const when = succeeds ? 'paused request succeeds' : 'paused request fails';
+    let reads = 0, confirms = 0, release, sent = [], library = fakeLibrary, failAlbum = false;
+    const paused = new Promise((resolve, reject) => { release = () => (succeeds ? resolve() : reject(new Error('HTTP 500'))); });
+    const gptkApi = {
+      getAlbums: async () => ({ items: [{ mediaKey: 'album', title: 'Album' }] }),
+      getAlbumPage: async () => ({ items: ['x2', 'y2', 'shared', 'x3', 'y3'].map((dedupKey) => ({ dedupKey })) }),
+      getItemsByTakenDate: async () => { reads++; return { items: library }; },
+      getBatchMediaInfo: async (keys) => keys.map((k) => ({ mediaKey: k, fileName: `${k[0]}.jpg`, size: 1 })),
+      addItemsToAlbum: async (keys) => { sent.push(`album ${keys}`); if (sent.length === 1 && confirms === 1) await paused; if (failAlbum) { failAlbum = false; throw new Error('HTTP 500'); } },
+      setItemsTimestamp: async (list) => { sent.push(`date ${list.map((x) => `${x.dedupKey} ${x.timestampSec}`)}`); },
+      moveItemsToTrash: async (keys) => { sent.push(`trash ${keys}`); },
+    };
+    const store = {}, body = new El('body');
+    const { S: state, open } = new Function('window', 'document', 'localStorage', 'alert', 'confirm', 'console', `'use strict'; ${finderSrc}; return { S, open };`)(
+      { gptkApi }, { body, createElement: (tag) => new El(tag) }, { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } },
+      () => {}, () => { confirms++; return true; }, { error() {}, warn() {} });
+    const button = (label, within = body) => {
+      const found = all(within).find((el) => el.tag === 'button' && label.test(text(el)));
+      assert(found, `${when}: no button ${label}`);
+      return found;
+    };
+    const options = () => all(body).filter((el) => el.tag === 'label' && /kept photo/.test(text(el))).map((el) => el.kids[0]);
+    const groupEls = () => all(body).filter((el) => /^group /.test(el.className));
+
+    Object.assign(state.opts, { looks: false, moment: false });
+    open();
+    await button(/^Scan$/).on.click();
+    assert.deepStrictEqual(state.groups.map((x) => x.ids.map((i) => state.items[i].k)), [['x1', 'x2', 'x3'], ['y1', 'y2']], `${when}: groups found`);
+    for (let i = 0; i < 2; i++) button(/^Duplicates: keep selected/).on.click();
+    button(/^Duplicates 2$/).on.click();
+
+    // The handlers as they were before the lock: calling them later proves the confirmed copy holds without the lock too.
+    const yGroup = groupEls()[1];
+    const scan = button(/^Scan$/), move = button(/^Move 2 to trash/), undoY = button(/^Undo$/, yGroup), keepY1 = button(/^Keep ✓/, yGroup), [albumsOption, dateOption] = options();
+    const moving = move.on.click();
+    assert.deepStrictEqual(sent, ['album x1'], `${when}: paused in the first group`);
+    const locked = [button(/^Scan$/), button(/^Moving to trash/), ...options(), ...groupEls().flatMap(all).filter((el) => el.tag === 'button')];
+    assert.strictEqual(locked.length, 4 + 5 + 4, `${when}: Scan, Move, 2 options, and the buttons of both groups`);
+    assert.deepStrictEqual(locked.filter((el) => !el.disabled).map((el) => text(el) || el.tag), [], `${when}: left unlocked`);
+
+    // Not awaited until the request is released: with a broken guard this would hang, and Node would exit 0.
+    const others = [scan.on.click(), move.on.click()];
+    undoY.on.click(); // before the un-tick: it refuses a group with nothing kept
+    keepY1.on.click();
+    albumsOption.on.change({ target: { checked: false } });
+    dateOption.on.change({ target: { checked: true } });
+    assert.deepStrictEqual([state.groups[1].status, state.groups[1].keep.size, state.keepAlbums, state.oldestDate], ['open', 0, false, true], `${when}: the old handlers did run`);
+    release();
+    await Promise.all([moving, ...others]);
+    assert.deepStrictEqual([reads, confirms], [1, 1], `${when}: no second scan or run`);
+    assert.deepStrictEqual(sent, succeeds ? ['album x1', 'trash x2', 'album y1', 'trash y2'] : ['album x1', 'album y1', 'trash y2'], `${when}: only what was confirmed`);
+
+    assert.deepStrictEqual([button(/^Scan$/), ...options()].map((el) => !!el.disabled), [false, false, false], `${when}: unlocked again`);
+    if (!succeeds) {
+      sent = [];
+      assert(groupEls().flatMap(all).every((el) => !el.disabled), 'the failed group can be changed again');
+      const retry = button(/^Move 1 to trash/);
+      assert(!retry.disabled, 'the failed group can be moved again');
+      await retry.on.click();
+      assert.deepStrictEqual(sent, ['trash x2'], 'a second run sends only the failed group');
+    }
+    await button(/^Scan$/).on.click();
+    assert.strictEqual(reads, 2, `${when}: scanning works again`);
+
+    // "Oldest date" looks at the whole group, also at a copy that stays because it shares the kept photo's key.
+    library = heldBackOldest;
+    sent = [];
+    await button(/^Scan$/).on.click();
+    options()[1].on.change({ target: { checked: true } });
+    button(/^Duplicates: keep selected/).on.click();
+    await button(/^Move 1 to trash/).on.click();
+    assert.deepStrictEqual(sent, [`date z1 ${Date.UTC(2010, 0) / 1000}`, 'trash z2'], `${when}: the held-back copy's date is used, its key is not trashed`);
+
+    // Two groups share a key and the first one's album transfer fails: the second must not trash the first one's copy.
+    library = sharedByGroups;
+    sent = [];
+    await button(/^Scan$/).on.click();
+    options()[0].on.change({ target: { checked: true } });
+    options()[1].on.change({ target: { checked: false } });
+    for (let i = 0; i < 2; i++) button(/^Duplicates: keep selected/).on.click();
+    button(/^Duplicates 2$/).on.click();
+    const tiles = () => groupEls().map((el) => all(el).filter((x) => /^tile( |$)/.test(x.className)).map((x) => `${x.className.trim()}: ${text(x.kids[x.kids.length - 1])}`));
+    const before = ['tile keep: Keep ✓  (suggested)', 'tile: Stays', 'tile drop: Will be trashed'];
+    assert.deepStrictEqual(tiles(), [before, before], `${when}: a held-back copy is shown as staying`);
+    failAlbum = true;
+    await button(/^Move 2 to trash/).on.click();
+    assert.deepStrictEqual(sent, ['album x1', 'album y1', 'trash y3'], `${when}: a key shared by two groups is never trashed`);
+    assert.deepStrictEqual(tiles(), [before], `${when}: the failed group is still marked as duplicates`);
+    button(/^Removed 1$/).on.click();
+    const [[, heldBack, removed]] = tiles();
+    assert.strictEqual(heldBack, 'tile: Stays', `${when}: a held-back copy is not shown as removed`);
+    assert.match(removed, /^tile drop: /, `${when}: the trashed copy is shown as removed`);
+  }
+  console.log(`ok: ${Object.keys(cases).length + 3} date cases, 6 trash-list cases, 1 paged-read case, 2 scan cases, 3 photo-details cases, 1 version case, 2 locked-move cases, 1 oldest-date case, 1 shared-key case`);
 })().catch((e) => { console.error(e); process.exit(1); });
