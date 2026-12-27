@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Google Photos Toolkit (patched)
 // @description Bulk organize your media: find space hogs, items not in albums, duplicates, bulk delete. Patched GPTK 3.3.0 + duplicate finder.
-// @version     3.4.2
+// @version     3.4.3
 // @author      xob0t (original); GuerraSa (patches, duplicate finder)
 // @homepageURL https://github.com/GuerraSa/googlephotos-toolkit#readme
 // @supportURL  https://github.com/GuerraSa/googlephotos-toolkit/issues
@@ -19,7 +19,7 @@
 // @noframes
 // ==/UserScript==
 //
-// Unreleased
+// 3.4.3
 //  - FIX: scanning, or changing a "Keep", "Undo" or option, while the Duplicate Finder was moving photos could trash the wrong ones. They are now locked until it ends.
 //  - FIX: Duplicate Finder leaves out a copy that Google stores under the same key as a photo that stays, or as a copy in another group: trashing it would have trashed both. It shows "Stays".
 // 3.4.2
@@ -67,7 +67,7 @@
 (function () {
   'use strict';
 
-  const GPTK_VERSION = '3.4.2';
+  const GPTK_VERSION = '3.4.3';
   const HOMEPAGE = 'https://github.com/xob0t/Google-Photos-Toolkit#readme';
 
   var gptkMainTemplate = (`
