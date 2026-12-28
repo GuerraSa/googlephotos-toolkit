@@ -2,6 +2,8 @@
 
 What was merged or built, one paragraph each, newest first: pull request, DECISIONS numbers, and how it was checked. `NEXT.md` stays short by moving its finished items here.
 
+**A stopped run stays stopped (2026-12-29, for v3.4.5, not released):** after Stop, a new run or an album refresh is refused until the old run has really ended, and the old run sends no more requests, not even a repeat of a failed one. Done by aihub. Checked in `test.js` on a fake page; it fails on the old code. Not tried on the live site.
+
 **Filters skip photos with unknown details (2026-12-29, for v3.4.5, not released):** a run stops before any action when Google's details reply leaves a photo out or holds neither its name nor its size, and says how many are missing. A location filter left set on another source refuses the run. The size, resolution, storage, quality, filename and exclude-dates filters skip unknown values, and the location filter is offered only where location data exists. Started by aihub; its review found that a reply of `[[null, null, null]]` still led to the trash, which is fixed. Checked in `test.js` with fake replies: undoing each change makes a test fail. Not tried on the live site.
 
 **v3.4.4, a confirmed duplicate group without a Keep goes back to review (2026-12-27, #7 and #8):** un-ticking the last Keep of a confirmed group saved an empty Keep list, and the next scan confirmed the group again with the suggested photo kept, so the other copies were ready for the trash. Such a group now comes back under "To review"; every other saved decision is restored as before. Done by aihub. Checked in `test.js`, which fails on the old code. Not tried on the live site.

@@ -334,5 +334,77 @@ const pages = async (...args) => {
     await button(/^Scan$/).on.click();
     assert.deepStrictEqual(decisions(), [['notdup', ['v1']]], `${when}: "not duplicates" is restored without a Keep`);
   }
-  console.log(`ok: ${Object.keys(cases).length + 3} date cases, 6 trash-list cases, 1 paged-read case, 2 scan cases, 11 missing-details cases, 1 complete-reply case, 1 stop case, 4 storage and quality cases, 3 upper-limit cases, 4 exclude-dates cases, 1 no-name case, 1 description case, 1 No-Location case, 1 location-visibility case, 3 hidden-location cases, 1 dry-run case, 2 export cases, 1 version case, 2 locked-move cases, 1 oldest-date case, 1 shared-key case, 1 saved-Keep case`);
+
+  // 8. After Stop, nothing new starts until the old run has ended, and the old run sends no more trash requests.
+  //    Runs the real toolkit code, down to the requests, on a fake page.
+  const toolkitSrc = [
+    between('const sleep = (ms)', 'const core = new Core();'),
+    between('function currentSource() {', 'function hasChangedFromDefault'),
+    between('const actions = [', 'function showContainer('),
+    between('async function refreshAlbums() {', 'function advancedSettingsListenersSetUp() {'),
+  ].join('\n');
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  for (const succeeds of [true, false]) {
+    const when = succeeds ? 'paused requests succeed' : 'paused requests fail';
+    let reads = 0, albumReads = 0, trashRequests = 0, ok = succeeds, gate = null, release;
+    const pause = () => { gate = new Promise((resolve) => { release = resolve; }); };
+    const trash = Object.assign(new El('button'), { id: 'toTrash', classList: { add() {}, remove() {} } }), stop = new El('button');
+    const fakeDocument = { querySelector: () => null, querySelectorAll: (sel) => (sel.includes('.action') ? [trash] : []), getElementById: (id) => ({ toTrash: trash, stopProcess: stop })[id] ?? null };
+    const fakeFetch = async (url) => {
+      assert.match(url, /rpcids=XwAOJf&/, 'only trash requests reach the network here');
+      trashRequests++;
+      await gate;
+      return ok ? { ok: true, text: async () => '[["wrb.fr","XwAOJf","[[]]"]]' } : { ok: false, status: 500, statusText: '' };
+    };
+    const { Api, core, runAction, refreshAlbums, updateUI } = new Function('document', 'window', 'windowGlobalData', 'console', 'Storage', 'setTimeout', 'fetch', `'use strict'; ${toolkitSrc}
+      const addAlbums = () => {}, highlightActiveFilters = () => {}, refreshPreviewToggleSafe = () => {}, showActionButtons = () => {};
+      const core = new Core(), apiUtils = new ApiUtils(core);
+      core.onStateChange = updateUI;
+      controlButtonsListeners();
+      return { Api, core, runAction, refreshAlbums, updateUI };`)(
+      fakeDocument, { confirm: () => true, location: { pathname: '/', href: '' } }, { path: '/', at: 'x' }, { log() {}, error() {} }, undefined, (f) => setImmediate(f), fakeFetch);
+    Api.prototype.getItemsByTakenDate = async () => { reads++; return { items: Array.from({ length: 1000 }, (_, i) => ({ mediaKey: `m${i}`, dedupKey: `d${i}`, timestamp: 1e12 })) }; };
+    Api.prototype.getAlbums = async () => { albumReads++; await gate; return { items: [{ mediaKey: 'album', title: 'Album' }] }; };
+    const check = (counts, busy, message) => assert.deepStrictEqual(
+      { reads, albumReads, trashRequests, trashDisabled: trash.disabled, stop: stop.style.display },
+      { ...counts, trashDisabled: busy, stop: busy ? 'block' : 'none' }, `${when}: ${message}`);
+
+    pause();
+    const oldRun = runAction('toTrash');
+    await tick();
+    const atStop = { reads: 1, albumReads: 0, trashRequests: 3 }; // 1000 photos are 4 requests, 3 at a time
+    check(atStop, true, 'paused while trashing');
+    stop.on.click();
+    updateUI(); // as a filter change does
+    check(atStop, true, 'the buttons stay locked after Stop');
+    // Not awaited until the requests are released: with a broken guard this would hang, and Node would exit 0.
+    const refused = [runAction('toTrash'), core.actionWithFilter('toTrash', {}, 'library'), refreshAlbums()];
+    await tick();
+    check(atStop, true, 'a new run and an album refresh are refused');
+    release();
+    await Promise.all([oldRun, ...refused]);
+    check(atStop, false, 'the old run ended without another trash request');
+
+    ok = true;
+    await refreshAlbums();
+    check({ reads: 1, albumReads: 1, trashRequests: 3 }, false, 'an album refresh works again');
+    await runAction('toTrash');
+    const afterNewRun = { reads: 2, albumReads: 1, trashRequests: 7 };
+    check(afterNewRun, false, 'a new run works again');
+
+    // A stopped album refresh also has to end first.
+    pause();
+    const refresh = refreshAlbums();
+    stop.on.click();
+    updateUI();
+    const refusedRun = runAction('toTrash');
+    await tick();
+    check({ ...afterNewRun, albumReads: 2 }, true, 'a run is refused during a stopped refresh');
+    release();
+    await Promise.all([refresh, refusedRun]);
+    check({ ...afterNewRun, albumReads: 2 }, false, 'the stopped refresh ended');
+    await runAction('toTrash');
+    check({ reads: 3, albumReads: 2, trashRequests: 11 }, false, 'a run works after the refresh');
+  }
+  console.log(`ok: ${Object.keys(cases).length + 3} date cases, 6 trash-list cases, 1 paged-read case, 2 scan cases, 11 missing-details cases, 1 complete-reply case, 1 stop case, 4 storage and quality cases, 3 upper-limit cases, 4 exclude-dates cases, 1 no-name case, 1 description case, 1 No-Location case, 1 location-visibility case, 3 hidden-location cases, 1 dry-run case, 2 export cases, 1 version case, 2 locked-move cases, 1 oldest-date case, 1 shared-key case, 1 saved-Keep case, 2 stopped-run cases`);
 })().catch((e) => { console.error(e); process.exit(1); });

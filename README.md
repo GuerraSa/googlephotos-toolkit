@@ -34,6 +34,8 @@ Filters never guess:
 - The **Size** limits skip photos of unknown size, **Resolution** skips photos of unknown dimensions, **Space** and **Quality** skip photos where Google doesn't say, **Filename** skips photos with no name, and an excluded date range skips photos with no date.
 - The **Location** filter is offered only for Library, Search and Favorites, because the other sources don't come with location data. If one is still set when you switch to another source, the run is refused until you reset it.
 
+After you press **Stop**, requests already sent still finish, and a new run or album refresh has to wait for them.
+
 ### Find space-consuming media
 1. Source: **Library**.
 2. Filters → **Space**: choose **Consuming**. This matches items that count against your storage (original quality, not "Storage saver").
