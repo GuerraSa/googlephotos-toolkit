@@ -90,7 +90,7 @@ const pages = async (...args) => {
     const app = new Function('document', 'console', `${between('const sleep = (ms)', 'const core = new Core();')}
       return { Core, Api, ApiUtils, filterByLocation, libraryItemParse, albumItemParse, lockedFolderItemParse };`)({ querySelector: () => null }, { log: record, error: record });
     app.Api.prototype.makeApiRequest = async (rpcid, data) => {
-      if (rpcid === 'lcxiM') return [library, null, null];
+      if (rpcid === 'lcxiM' || rpcid === 'EzkLib') return [library, null, null];
       if (rpcid === 'EWgK9e') return [[null, reply(data[0][0][0].map(([k]) => k))]];
       if (rpcid === 'XwAOJf') { trashed.push(...data[2]); return [[]]; }
       throw new Error(`unexpected request ${rpcid}`);
@@ -99,11 +99,11 @@ const pages = async (...args) => {
     const entry = (k, { name = `${k}.jpg`, description = null, size = 10 } = {}) => [k, [null, null, description, name, null, null, 1e12, 0, 1e12, size]];
     const full = (details = {}) => (keys) => keys.map((k) => entry(k, details[k]));
     const fail = () => { throw new Error('HTTP 500'); };
-    const run = async (filter, answer, { action = 'toTrash', settings, dryRun = false, onCore } = {}) => {
+    const run = async (filter, answer, { action = 'toTrash', settings, dryRun = false, onCore, source = 'library' } = {}) => {
       lines = []; trashed = [];
       const core = new app.Core();
       reply = (keys) => { onCore?.(core); return answer(keys); };
-      await core.actionWithFilter(action, filter, 'library', null, null, settings, { dryRun });
+      await core.actionWithFilter(action, filter, source, null, null, settings, { dryRun });
       return trashed;
     };
     const logged = (pattern) => lines.some((line) => pattern.test(line));
@@ -122,7 +122,8 @@ const pages = async (...args) => {
       assert(logged(new RegExp(`Could not read the details of ${missing} photo\\(s\\)`)), `${when}: says ${missing} are missing`);
     }
     // "Exclude" matches a missing description, so details that hold nothing must not pass as a photo without one.
-    for (const details of [[null], [null, null, null, null], [[]]]) {
+    const onlyDates = [null, null, null, null, null, null, 1e12, 0, 1e12, null, null];
+    for (const details of [[null], [null, null, null, null], [[]], [[null, null, null]], onlyDates]) {
       const when = `details ${JSON.stringify(details)}`;
       assert.deepStrictEqual(await run({ descriptionRegex: 'private', descriptionMatchType: 'exclude' }, (keys) => keys.map((k) => [k, details])), [], `${when}: nothing is trashed`);
       assert(logged(/Could not read the details of 3 photo\(s\)/), `${when}: says 3 are missing`);
@@ -131,9 +132,27 @@ const pages = async (...args) => {
     assert.deepStrictEqual(await run(byName, () => [], { onCore: (core) => { core.isProcessRunning = false; } }), [], 'stopped during the read');
     assert(logged(/\] Stopped$/) && !logged(/Could not read/), 'Stop is not reported as missing details');
 
+    // Storage and quality of `b` are given, those of `c` are not: neither side of either filter may match `c`.
+    const withStorage = (keys) => keys.map((k) => { const [key, d] = entry(k); return [key, [...d, { a: [1, 5, 2], b: [2, 0, 1], c: [null, null, null] }[k]]]; });
+    for (const [filter, want] of [
+      [{ space: 'consuming' }, ['d-a']], [{ space: 'non-consuming' }, ['d-b']],
+      [{ quality: 'original' }, ['d-a']], [{ quality: 'storage-saver' }, ['d-b']],
+    ]) assert.deepStrictEqual(await run(filter, withStorage), want, `${JSON.stringify(filter)} skips unknown values`);
+
     assert.deepStrictEqual(await run({ higherBoundarySize: '100' }, full({ b: { size: 1000 }, c: { size: null } })), ['d-a'], 'Less Than');
     library = [raw('a'), raw('b', 1000), raw('c', null)];
     for (const limit of ['maxWidth', 'maxHeight']) assert.deepStrictEqual(await run({ [limit]: '100' }, full()), ['d-a'], limit);
+
+    // Excluding a date range must not match a photo without a date.
+    library = [raw('a'), raw('b'), raw('c')];
+    library[1][2] = library[1][5] = Date.UTC(2020, 5, 1);
+    library[2][2] = library[2][5] = null;
+    for (const source of ['library', 'search']) {
+      for (const dateType of ['taken', 'uploaded']) {
+        const filter = { dateType, intervalType: 'exclude', lowerBoundaryDate: '2020-01-01', higherBoundaryDate: '2021-01-01' };
+        assert.deepStrictEqual(await run(filter, full(), { source }), ['d-a'], `${source}, ${dateType}: Exclude dates`);
+      }
+    }
 
     library = ['a', 'b'].map((k) => raw(k));
     assert.deepStrictEqual(await run(byName, full({ b: { name: null } })), ['d-a'], 'Filename: Exclude skips a photo with no name');
@@ -302,5 +321,5 @@ const pages = async (...args) => {
     await button(/^Scan$/).on.click();
     assert.deepStrictEqual(decisions(), [['notdup', ['v1']]], `${when}: "not duplicates" is restored without a Keep`);
   }
-  console.log(`ok: ${Object.keys(cases).length + 3} date cases, 6 trash-list cases, 1 paged-read case, 2 scan cases, 9 missing-details cases,1 complete-reply case, 1 stop case, 3 upper-limit cases, 1 no-name case, 1 description case, 1 No-Location case, 1 location-visibility case, 1 dry-run case, 1 export case, 1 version case, 2 locked-move cases, 1 oldest-date case, 1 shared-key case, 1 saved-Keep case`);
+  console.log(`ok: ${Object.keys(cases).length + 3} date cases, 6 trash-list cases, 1 paged-read case, 2 scan cases, 11 missing-details cases, 1 complete-reply case, 1 stop case, 4 storage and quality cases, 3 upper-limit cases, 4 exclude-dates cases, 1 no-name case, 1 description case, 1 No-Location case, 1 location-visibility case, 1 dry-run case, 1 export case, 1 version case, 2 locked-move cases, 1 oldest-date case, 1 shared-key case, 1 saved-Keep case`);
 })().catch((e) => { console.error(e); process.exit(1); });

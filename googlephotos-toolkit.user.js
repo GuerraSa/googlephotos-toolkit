@@ -20,7 +20,7 @@
 // ==/UserScript==
 //
 // 3.4.5
-//  - FIX: filters could match photos with unknown details. A run now stops if Google leaves any photo out of the details reply; "Size: Less than", "Max Width" and "Max Height" skip unknown values; the filename filter skips photos with no name; the location filter is offered only for Library, Search and Favorites.
+//  - FIX: filters could match photos with unknown details. A run now stops if Google leaves any photo out of the details reply; "Size: Less than", "Max Width", "Max Height", Space, Quality and an excluded date range skip unknown values; the filename filter skips photos with no name; the location filter is offered only for Library, Search and Favorites.
 // 3.4.4
 //  - FIX: a confirmed duplicate group whose last "Keep" was un-ticked came back from the next scan still confirmed, with the suggested photo kept and the rest ready for the trash. It now goes back to "To review". If you ever un-ticked a group's last "Keep" in an older version, check the Duplicates tab once after updating: such a group may already be saved as confirmed with the suggested photo.
 // 3.4.3
@@ -1141,9 +1141,9 @@
           timezoneOffset: itemData?.[1]?.[7],
           creationTimestamp: itemData?.[1]?.[8],
           size: itemData?.[1]?.[9],
-          takesUpSpace: tail?.[0] === undefined ? null : tail[0] === 1,
+          takesUpSpace: tail?.[0] == null ? null : tail[0] === 1,
           spaceTaken: tail?.[1],
-          isOriginalQuality: tail?.[2] === undefined ? null : tail[2] === 2,
+          isOriginalQuality: tail?.[2] == null ? null : tail[2] === 2,
       };
   }
   function itemInfoExtParse(itemData) {
@@ -1172,9 +1172,9 @@
           cameraInfo: info?.[23],
           albums: info?.[19]?.map((album) => albumParse(album)),
           source,
-          takesUpSpace: info?.[30]?.[0] === undefined ? null : info[30][0] === 1,
+          takesUpSpace: info?.[30]?.[0] == null ? null : info[30][0] === 1,
           spaceTaken: info?.[30]?.[1],
-          isOriginalQuality: info?.[30]?.[2] === undefined ? null : info[30][2] === 2,
+          isOriginalQuality: info?.[30]?.[2] == null ? null : info[30][2] === 2,
           // 3.3.0 crashed here when field 12 was missing (`[12].filter` without `?.`)
           savedToYourPhotos: !containsCode(info?.[12], 20),
           owner,
@@ -1204,9 +1204,9 @@
           downloadOriginalUrl: itemData?.[7],
           savedToYourPhotos: extObj?.[163238866]?.length > 0,
           isArchived: itemData?.[0]?.[13],
-          takesUpSpace: space?.[0] === undefined ? null : space[0] === 1,
+          takesUpSpace: space?.[0] == null ? null : space[0] === 1,
           spaceTaken: space?.[1],
-          isOriginalQuality: space?.[2] === undefined ? null : space[2] === 2,
+          isOriginalQuality: space?.[2] == null ? null : space[2] === 2,
           isFavorite: extObj?.[163238866]?.[0],
           duration: extObj?.[76647426]?.[0],
           isLivePhoto: Boolean(extObj?.[146008172]),
@@ -1219,11 +1219,11 @@
       };
   }
   function bulkMediaInfo(data) {
-      // details with no value in them (none, `[]`, `[null]`) count as missing, not as a photo with empty details
+      // details with neither a name nor a size count as missing, not as a photo with empty details
       return data
           .filter((itemData) => Array.isArray(itemData?.[1]))
           .map((itemData) => itemBulkMediaInfoParse(itemData))
-          .filter(({ mediaKey, ...details }) => Object.values(details).some((value) => value != null));
+          .filter((info) => info.fileName != null || info.size != null);
   }
   function downloadTokenCheckParse(data) {
       const entry = data?.[0]?.[0]?.[0]?.[2]?.[0];
@@ -2128,6 +2128,7 @@
       const key = filter.dateType === 'uploaded' ? 'creationTimestamp' : 'timestamp';
       const exclude = filter.intervalType === 'exclude';
       const result = mediaItems.filter((item) => {
+          if (item[key] == null) return false; // unknown date: "Exclude" must not match it either
           const inRange = item[key] >= lo && item[key] <= hi;
           return exclude ? !inRange : inRange;
       });
@@ -2415,7 +2416,7 @@
           const hasRange = lo !== -Infinity || hi !== Infinity;
           const include = filter.intervalType !== 'exclude';
           const inRange = (t) => t >= lo && t <= hi;
-          const keep = !hasRange ? () => true : include ? inRange : (t) => !inRange(t);
+          const keep = !hasRange ? () => true : include ? inRange : (t) => t != null && !inRange(t);
           const mediaItems = [];
           let nextPageId = null;
           let nextPageTimestamp = hasRange && include && hi !== Infinity ? hi : null;
@@ -2455,7 +2456,7 @@
               const items = mediaPage.items ?? [];
               if (!items.length) continue;
               const inRange = (item) => item.creationTimestamp >= lo && item.creationTimestamp <= hi;
-              const pageItems = items.filter((item) => (include ? inRange(item) : !inRange(item)));
+              const pageItems = items.filter((item) => (include ? inRange(item) : item.creationTimestamp != null && !inRange(item)));
               if (pageItems.length) {
                   log(`Found ${pageItems.length} items`);
                   mediaItems.push(...pageItems);
