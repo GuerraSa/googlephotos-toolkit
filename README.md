@@ -29,6 +29,11 @@ The toolkit adds a button to the Google Photos top bar that opens its window. Th
 
 Tick **Dry run** to see how many items match, and which ones, without changing anything. Real runs ask you to confirm after showing the exact item count.
 
+Filters never guess:
+- If a filter (or **Sort by size**) needs photo details and Google doesn't return them for every photo, the run stops before any action and says how many are missing.
+- The **Size** limits skip photos of unknown size, **Resolution** skips photos of unknown dimensions, and **Filename** skips photos with no name.
+- The **Location** filter is offered only for Library, Search and Favorites, because the other sources don't come with location data.
+
 ### Find space-consuming media
 1. Source: **Library**.
 2. Filters → **Space**: choose **Consuming**. This matches items that count against your storage (original quality, not "Storage saver").

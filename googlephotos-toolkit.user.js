@@ -19,6 +19,8 @@
 // @noframes
 // ==/UserScript==
 //
+// 3.4.5
+//  - FIX: filters could match photos with unknown details. A run now stops if Google leaves any photo out of the details reply; "Size: Less than", "Max Width" and "Max Height" skip unknown values; the filename filter skips photos with no name; the location filter is offered only for Library, Search and Favorites.
 // 3.4.4
 //  - FIX: a confirmed duplicate group whose last "Keep" was un-ticked came back from the next scan still confirmed, with the suggested photo kept and the rest ready for the trash. It now goes back to "To review". If you ever un-ticked a group's last "Keep" in an older version, check the Duplicates tab once after updating: such a group may already be saved as confirmed with the suggested photo.
 // 3.4.3
@@ -1217,7 +1219,11 @@
       };
   }
   function bulkMediaInfo(data) {
-      return data.map((itemData) => itemBulkMediaInfoParse(itemData));
+      // details with no value in them (none, `[]`, `[null]`) count as missing, not as a photo with empty details
+      return data
+          .filter((itemData) => Array.isArray(itemData?.[1]))
+          .map((itemData) => itemBulkMediaInfoParse(itemData))
+          .filter(({ mediaKey, ...details }) => Object.values(details).some((value) => value != null));
   }
   function downloadTokenCheckParse(data) {
       const entry = data?.[0]?.[0]?.[0]?.[2]?.[0];
@@ -2049,7 +2055,7 @@
       log('Filtering by filename');
       const regex = new RegExp(filter.fileNameRegex ?? '');
       const exclude = filter.fileNameMatchType === 'exclude';
-      const result = mediaItems.filter((item) => regex.test(item.fileName ?? '') !== exclude);
+      const result = mediaItems.filter((item) => item.fileName != null && regex.test(item.fileName) !== exclude);
       log(`Item count after filtering: ${result.length}`);
       return result;
   }
@@ -2066,7 +2072,7 @@
       let result = mediaItems;
       const hi = parseSize(filter.higherBoundarySize);
       const lo = parseSize(filter.lowerBoundarySize);
-      if (hi > 0) result = result.filter((item) => (item.size ?? 0) < hi);
+      if (hi > 0) result = result.filter((item) => (item.size ?? Infinity) < hi);
       if (lo > 0) result = result.filter((item) => (item.size ?? 0) > lo);
       log(`Item count after filtering: ${result.length}`);
       return result;
@@ -2079,9 +2085,9 @@
       const minH = parseSize(filter.minHeight);
       const maxH = parseSize(filter.maxHeight);
       if (minW > 0) result = result.filter((item) => (item.resWidth ?? 0) >= minW);
-      if (maxW > 0) result = result.filter((item) => (item.resWidth ?? 0) <= maxW);
+      if (maxW > 0) result = result.filter((item) => (item.resWidth ?? Infinity) <= maxW);
       if (minH > 0) result = result.filter((item) => (item.resHeight ?? 0) >= minH);
-      if (maxH > 0) result = result.filter((item) => (item.resHeight ?? 0) <= maxH);
+      if (maxH > 0) result = result.filter((item) => (item.resHeight ?? Infinity) <= maxH);
       log(`Item count after filtering: ${result.length}`);
       return result;
   }
@@ -2150,7 +2156,8 @@
       log('Filtering by location');
       let result = mediaItems;
       if (filter.hasLocation === 'true') result = result.filter((item) => item.geoLocation?.coordinates?.length);
-      else if (filter.hasLocation === 'false') result = result.filter((item) => !item.geoLocation?.coordinates?.length);
+      // only items that carry location data can be known to have none
+      else if (filter.hasLocation === 'false') result = result.filter((item) => item.geoLocation && !item.geoLocation.coordinates?.length);
       const south = parseFloat(filter.boundSouth ?? '');
       const west = parseFloat(filter.boundWest ?? '');
       const north = parseFloat(filter.boundNorth ?? '');
@@ -2386,9 +2393,11 @@
       }
       async extendMediaItemsWithMediaInfo(mediaItems) {
           const mediaInfoData = await this.apiUtils.getBatchMediaInfoChunked(mediaItems);
-          // Without its name or size a photo passes "Exclude" and "Less than", and the action would run on it.
-          if (mediaInfoData.failedItems) throw new Error(`Could not read the details of ${mediaInfoData.failedItems} photo(s), so the filters can't be trusted. Nothing was changed. Try again.`);
+          if (!this.isProcessRunning) return []; // stopped during the read: not a failed read
           const infoByKey = new Map(mediaInfoData.map((info) => [info.mediaKey, info]));
+          // Without its details a photo can pass a filter it should fail, and the action would run on it.
+          const missing = mediaItems.filter((item) => !infoByKey.has(item.mediaKey)).length;
+          if (missing) throw new Error(`Could not read the details of ${missing} photo(s), so the filters can't be trusted. Nothing was changed. Try again.`);
           return mediaItems.map((item) => ({ ...item, ...infoByKey.get(item.mediaKey) }));
       }
       /**
@@ -2655,7 +2664,7 @@
           show('quality', notTrash);
           show('size', notTrash);
           show('resolution', notTrash);
-          show('location', notTrash);
+          show('location', libraryLike);
           show('filename', notTrash);
           show('description', notTrash);
           show('space', notTrash);

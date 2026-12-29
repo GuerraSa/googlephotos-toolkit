@@ -83,19 +83,80 @@ const pages = async (...args) => {
   await f.scan();
   assert.deepStrictEqual(f.toTrash().map((x) => x.it.k), [], 'a failed scan must not offer photos from the old groups');
 
-  // 5. Filters on names and sizes: when a details request fails, stop. Without a name, "Filename: Exclude" keeps the photo.
-  const infoSrc = between('async executeWithConcurrency(', 'async copyOneDescriptionFromOther(').replace(/\/\*\*[\s\S]*?\*\//g, '');
-  const batchSrc = infoSrc.slice(0, infoSrc.indexOf('\n      }\n') + 9) + infoSrc.slice(infoSrc.indexOf('async getBatchMediaInfoChunked('));
-  const extendSrc = between('async extendMediaItemsWithMediaInfo(', '/**\n       * Pages through the timeline');
-  const [Info, Core] = new Function('log', 'errorMessage', 'splitArrayIntoChunks', `return [class { ${batchSrc} }, class { ${extendSrc} }]`)(
-    () => {}, String, (list, n) => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, i * n + n)));
-  const details = (fails) => Object.assign(new Core(), { apiUtils: Object.assign(new Info(), { core: { isProcessRunning: true }, infoSize: 1000, maxConcurrentBatchApiReq: 1,
-    api: { getBatchMediaInfo: async (keys) => { if (fails) throw new Error('HTTP 500'); return keys.map((k) => ({ mediaKey: k, fileName: `${k}.jpg` })); } } }) });
-  const photos = [{ mediaKey: 'a' }, { mediaKey: 'b' }];
-  assert.deepStrictEqual((await details(false).extendMediaItemsWithMediaInfo(photos)).map((x) => x.fileName), ['a.jpg', 'b.jpg']);
-  await assert.rejects(details(true).extendMediaItemsWithMediaInfo(photos), /2 photo\(s\)/, 'missing details must stop the run');
-  // Names in a dry run's preview are optional, so that read must not throw.
-  assert.deepStrictEqual([...await details(true).apiUtils.getBatchMediaInfoChunked(photos)], []);
+  // 5. A filter must never match a photo whose details are unknown. Runs the real run logic and parsers on fake replies.
+  {
+    let lines = [], trashed = [], library = [], reply;
+    const record = (line) => lines.push(line);
+    const app = new Function('document', 'console', `${between('const sleep = (ms)', 'const core = new Core();')}
+      return { Core, Api, ApiUtils, filterByLocation, libraryItemParse, albumItemParse, lockedFolderItemParse };`)({ querySelector: () => null }, { log: record, error: record });
+    app.Api.prototype.makeApiRequest = async (rpcid, data) => {
+      if (rpcid === 'lcxiM') return [library, null, null];
+      if (rpcid === 'EWgK9e') return [[null, reply(data[0][0][0].map(([k]) => k))]];
+      if (rpcid === 'XwAOJf') { trashed.push(...data[2]); return [[]]; }
+      throw new Error(`unexpected request ${rpcid}`);
+    };
+    const raw = (k, px = 10) => [k, ['thumb', px, px], 1e12, `d-${k}`, 0, 1e12];
+    const entry = (k, { name = `${k}.jpg`, description = null, size = 10 } = {}) => [k, [null, null, description, name, null, null, 1e12, 0, 1e12, size]];
+    const full = (details = {}) => (keys) => keys.map((k) => entry(k, details[k]));
+    const fail = () => { throw new Error('HTTP 500'); };
+    const run = async (filter, answer, { action = 'toTrash', settings, dryRun = false, onCore } = {}) => {
+      lines = []; trashed = [];
+      const core = new app.Core();
+      reply = (keys) => { onCore?.(core); return answer(keys); };
+      await core.actionWithFilter(action, filter, 'library', null, null, settings, { dryRun });
+      return trashed;
+    };
+    const logged = (pattern) => lines.some((line) => pattern.test(line));
+    const byName = { fileNameRegex: 'keep', fileNameMatchType: 'exclude' };
+
+    library = ['a', 'b', 'c'].map((k) => raw(k));
+    for (const [when, answer, missing, settings] of [
+      ['empty reply', () => [], 3],
+      ['one photo left out', (keys) => full()(keys.slice(1)), 1],
+      ['an entry without details', (keys) => keys.map((k, i) => (i ? entry(k) : [k])), 1],
+      ['an entry with empty details', (keys) => keys.map((k, i) => (i ? entry(k) : [k, []])), 1],
+      ['failed request', fail, 3],
+      ['one failed request of several', (keys) => (keys[0] === 'b' ? fail() : full()(keys)), 1, { infoSize: 1 }],
+    ]) {
+      assert.deepStrictEqual(await run(byName, answer, { settings }), [], `${when}: nothing is trashed`);
+      assert(logged(new RegExp(`Could not read the details of ${missing} photo\\(s\\)`)), `${when}: says ${missing} are missing`);
+    }
+    // "Exclude" matches a missing description, so details that hold nothing must not pass as a photo without one.
+    for (const details of [[null], [null, null, null, null], [[]]]) {
+      const when = `details ${JSON.stringify(details)}`;
+      assert.deepStrictEqual(await run({ descriptionRegex: 'private', descriptionMatchType: 'exclude' }, (keys) => keys.map((k) => [k, details])), [], `${when}: nothing is trashed`);
+      assert(logged(/Could not read the details of 3 photo\(s\)/), `${when}: says 3 are missing`);
+    }
+    assert.deepStrictEqual(await run(byName, full({ a: { name: 'keep.jpg' } })), ['d-b', 'd-c'], 'complete reply');
+    assert.deepStrictEqual(await run(byName, () => [], { onCore: (core) => { core.isProcessRunning = false; } }), [], 'stopped during the read');
+    assert(logged(/\] Stopped$/) && !logged(/Could not read/), 'Stop is not reported as missing details');
+
+    assert.deepStrictEqual(await run({ higherBoundarySize: '100' }, full({ b: { size: 1000 }, c: { size: null } })), ['d-a'], 'Less Than');
+    library = [raw('a'), raw('b', 1000), raw('c', null)];
+    for (const limit of ['maxWidth', 'maxHeight']) assert.deepStrictEqual(await run({ [limit]: '100' }, full()), ['d-a'], limit);
+
+    library = ['a', 'b'].map((k) => raw(k));
+    assert.deepStrictEqual(await run(byName, full({ b: { name: null } })), ['d-a'], 'Filename: Exclude skips a photo with no name');
+    assert.deepStrictEqual(await run({ descriptionRegex: 'private', descriptionMatchType: 'exclude' }, full({ b: { description: 'private' } })), ['d-a'], 'no description still passes Exclude');
+
+    const unlocated = [app.libraryItemParse(raw('lib')), app.albumItemParse(raw('album')), app.lockedFolderItemParse(raw('locked'))];
+    assert.deepStrictEqual(app.filterByLocation(unlocated, { hasLocation: 'false' }).map((x) => x.mediaKey), ['lib'], 'No Location');
+
+    const visibilitySrc = between('function toggleVisibility(element, show)', 'function filterPreviewUpdate()') + between('function updateFilterVisibility()', 'lockedFolderTabState();');
+    for (const [source, offered] of Object.entries({ library: true, search: true, favorites: true, albums: false, sharedLinks: false, lockedFolder: false, trash: false })) {
+      const input = { disabled: false }, location = { style: {}, querySelectorAll: () => [input] };
+      new Function('document', 'isActiveTab', `${visibilitySrc}; updateFilterVisibility();`)({ querySelector: (s) => (s === '.location' ? location : null) }, (tab) => tab === source);
+      assert.strictEqual(!input.disabled, offered, `location filter for ${source}`);
+    }
+
+    // Without a details filter, failed details must not get in the way: names in a preview and in an export are optional.
+    assert.deepStrictEqual(await run({}, fail, { dryRun: true }), []);
+    assert(logged(/DRY RUN: 2 item/) && logged(/\] {3}a {2}\(/) && logged(/\] {3}b {2}\(/), 'dry run still lists the items');
+    let csv = '';
+    app.ApiUtils.prototype.downloadTextFile = (name, content) => { csv = content; };
+    await run({}, fail, { action: 'exportMetadata' });
+    assert.deepStrictEqual(csv.trim().split('\r\n').slice(1).map((row) => row.split(',')[0]), ['a', 'b'], 'export still has every row');
+  }
 
   // 6. The window's footer shows GPTK_VERSION: it must be the version the browser installed.
   assert.strictEqual(src.match(/GPTK_VERSION = '([^']+)'/)[1], src.match(/@version\s+(\S+)/)[1], 'GPTK_VERSION differs from @version');
@@ -241,5 +302,5 @@ const pages = async (...args) => {
     await button(/^Scan$/).on.click();
     assert.deepStrictEqual(decisions(), [['notdup', ['v1']]], `${when}: "not duplicates" is restored without a Keep`);
   }
-  console.log(`ok: ${Object.keys(cases).length + 3} date cases, 6 trash-list cases, 1 paged-read case, 2 scan cases, 3 photo-details cases, 1 version case, 2 locked-move cases, 1 oldest-date case, 1 shared-key case, 1 saved-Keep case`);
+  console.log(`ok: ${Object.keys(cases).length + 3} date cases, 6 trash-list cases, 1 paged-read case, 2 scan cases, 9 missing-details cases,1 complete-reply case, 1 stop case, 3 upper-limit cases, 1 no-name case, 1 description case, 1 No-Location case, 1 location-visibility case, 1 dry-run case, 1 export case, 1 version case, 2 locked-move cases, 1 oldest-date case, 1 shared-key case, 1 saved-Keep case`);
 })().catch((e) => { console.error(e); process.exit(1); });
