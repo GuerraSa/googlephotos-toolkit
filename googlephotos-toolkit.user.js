@@ -21,6 +21,7 @@
 //
 // 3.4.5
 //  - FIX: filters could match photos with unknown details. A run now stops if Google leaves any photo out of the details reply; "Size: Less than", "Max Width", "Max Height", Space, Quality and an excluded date range skip unknown values; the filename filter skips photos with no name; the location filter is offered only for Library, Search and Favorites, and a run on another source is refused while one is still set.
+//  - FIX: after Stop, a new run or an album refresh could start while the old run was still ending, and the old run then carried on, even if it was trashing. Both now wait until the old run has ended, and a stopped run no longer sends a failed action again.
 // 3.4.4
 //  - FIX: a confirmed duplicate group whose last "Keep" was un-ticked came back from the next scan still confirmed, with the suggested photo kept and the rest ready for the trash. It now goes back to "To review". If you ever un-ticked a group's last "Keep" in an older version, check the Duplicates tab once after updating: such a group may already be saved as confirmed with the suggested photo.
 // 3.4.3
@@ -1331,6 +1332,7 @@
                   if (lastError.retryable === false || attempt === Api.MAX_RETRIES) break;
                   const delay = Api.RETRY_BASE_DELAY_MS * 2 ** (attempt - 1) + Math.random() * 500;
                   await sleep(delay);
+                  if (this.isStopped?.()) break;
               }
           }
           throw lastError ?? new Error(`${rpcid} request failed after ${Api.MAX_RETRIES} attempts`);
@@ -1622,7 +1624,7 @@
 
   class ApiUtils {
       constructor(core, settings) {
-          this.api = new Api();
+          this.api = core.api;
           this.core = core;
           const s = settings ?? apiSettingsDefault;
           const d = apiSettingsDefault;
@@ -2206,7 +2208,9 @@
   class Core {
       constructor() {
           this.isProcessRunning = false;
+          this.hasTask = false; // true until a run or album refresh has really ended, also after Stop
           this.api = new Api();
+          this.api.isStopped = () => this.hasTask && !this.isProcessRunning; // a failed request is not sent again after Stop
           this.apiUtils = new ApiUtils(this);
           /** Set by the UI so it can refresh when a run starts or ends. */
           this.onStateChange = null;
@@ -2232,6 +2236,9 @@
               setDateFromFilename: async (p) => this.apiUtils.setTimestampFromFilename(p.mediaItems),
               exportMetadata: async (p) => this.apiUtils.exportMetadata(p.mediaItems),
           };
+      }
+      get isBusy() {
+          return this.hasTask || this.isProcessRunning;
       }
       notifyState() {
           try {
@@ -2492,7 +2499,7 @@
       async actionWithFilter(action, filter, source, targetAlbum, newTargetAlbumName, apiSettings, options = {}) {
           const { dryRun = false, confirm = null } = options;
           const actionId = typeof action === 'string' ? action : action.elementId;
-          if (this.isProcessRunning) {
+          if (this.isBusy) {
               log('Another task is already running', 'error');
               return;
           }
@@ -2505,6 +2512,7 @@
               log(validationError, 'error');
               return;
           }
+          this.hasTask = true;
           this.isProcessRunning = true;
           this.apiUtils = new ApiUtils(this, apiSettings ?? apiSettingsDefault);
           this.notifyState();
@@ -2543,6 +2551,7 @@
           }
           finally {
               this.isProcessRunning = false;
+              this.hasTask = false;
               this.notifyState();
           }
       }
@@ -2672,7 +2681,7 @@
       }
       lockedFolderTabState();
       const stopBtn = document.getElementById('stopProcess');
-      if (core.isProcessRunning) {
+      if (core.isBusy) {
           disableActionBar(true);
           if (stopBtn) stopBtn.style.display = 'block';
       }
@@ -2905,7 +2914,7 @@
       return window.confirm(`${lines.join('\n')}\n\nProceed?`);
   }
   async function runAction(actionId) {
-      if (core.isProcessRunning) return;
+      if (core.isBusy) return;
       const action = actions.find((a) => a.elementId === actionId);
       if (!action) return;
       const source = currentSource();
@@ -3032,10 +3041,11 @@
   }
   async function refreshAlbums() {
       // 3.3.0 allowed this during a running task and then cleared the running flag at the end.
-      if (core.isProcessRunning) {
+      if (core.isBusy) {
           log('Wait for the current task to finish before refreshing albums', 'warn');
           return;
       }
+      core.hasTask = true;
       core.isProcessRunning = true;
       updateUI();
       try {
@@ -3050,6 +3060,7 @@
       }
       finally {
           core.isProcessRunning = false;
+          core.hasTask = false;
           updateUI();
       }
   }
@@ -3060,7 +3071,7 @@
           if (logContainer) logContainer.replaceChildren();
       });
       document.getElementById('stopProcess')?.addEventListener('click', () => {
-          log('Stopping the process (in-flight requests will finish first)', 'warn');
+          log('Stopping the process (in-flight requests will finish first; if one hangs, reload the page)', 'warn');
           core.isProcessRunning = false;
       });
   }
