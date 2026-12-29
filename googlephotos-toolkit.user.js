@@ -1624,8 +1624,7 @@
 
   class ApiUtils {
       constructor(core, settings) {
-          this.api = new Api();
-          this.api.isStopped = () => !core.isProcessRunning; // a failed request is not sent again after Stop
+          this.api = core.api;
           this.core = core;
           const s = settings ?? apiSettingsDefault;
           const d = apiSettingsDefault;
@@ -2209,8 +2208,9 @@
   class Core {
       constructor() {
           this.isProcessRunning = false;
-          this.isBusy = false; // true until a run or album refresh has really ended, also after Stop
+          this.hasTask = false; // true until a run or album refresh has really ended, also after Stop
           this.api = new Api();
+          this.api.isStopped = () => this.hasTask && !this.isProcessRunning; // a failed request is not sent again after Stop
           this.apiUtils = new ApiUtils(this);
           /** Set by the UI so it can refresh when a run starts or ends. */
           this.onStateChange = null;
@@ -2236,6 +2236,9 @@
               setDateFromFilename: async (p) => this.apiUtils.setTimestampFromFilename(p.mediaItems),
               exportMetadata: async (p) => this.apiUtils.exportMetadata(p.mediaItems),
           };
+      }
+      get isBusy() {
+          return this.hasTask || this.isProcessRunning;
       }
       notifyState() {
           try {
@@ -2509,7 +2512,7 @@
               log(validationError, 'error');
               return;
           }
-          this.isBusy = true;
+          this.hasTask = true;
           this.isProcessRunning = true;
           this.apiUtils = new ApiUtils(this, apiSettings ?? apiSettingsDefault);
           this.notifyState();
@@ -2548,7 +2551,7 @@
           }
           finally {
               this.isProcessRunning = false;
-              this.isBusy = false;
+              this.hasTask = false;
               this.notifyState();
           }
       }
@@ -3042,7 +3045,7 @@
           log('Wait for the current task to finish before refreshing albums', 'warn');
           return;
       }
-      core.isBusy = true;
+      core.hasTask = true;
       core.isProcessRunning = true;
       updateUI();
       try {
@@ -3057,7 +3060,7 @@
       }
       finally {
           core.isProcessRunning = false;
-          core.isBusy = false;
+          core.hasTask = false;
           updateUI();
       }
   }
@@ -3068,7 +3071,7 @@
           if (logContainer) logContainer.replaceChildren();
       });
       document.getElementById('stopProcess')?.addEventListener('click', () => {
-          log('Stopping the process (in-flight requests will finish first)', 'warn');
+          log('Stopping the process (in-flight requests will finish first; if one hangs, reload the page)', 'warn');
           core.isProcessRunning = false;
       });
   }

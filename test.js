@@ -346,12 +346,12 @@ const pages = async (...args) => {
   const tick = () => new Promise((resolve) => setImmediate(resolve));
   for (const succeeds of [true, false]) {
     const when = succeeds ? 'paused requests succeed' : 'paused requests fail';
-    let reads = 0, albumReads = 0, trashRequests = 0, ok = succeeds, gate = null, release;
+    let reads = 0, albumReads = 0, trashRequests = 0, ok = succeeds, gate = null, release, expected = /rpcids=XwAOJf&/;
     const pause = () => { gate = new Promise((resolve) => { release = resolve; }); };
     const trash = Object.assign(new El('button'), { id: 'toTrash', classList: { add() {}, remove() {} } }), stop = new El('button');
     const fakeDocument = { querySelector: () => null, querySelectorAll: (sel) => (sel.includes('.action') ? [trash] : []), getElementById: (id) => ({ toTrash: trash, stopProcess: stop })[id] ?? null };
     const fakeFetch = async (url) => {
-      assert.match(url, /rpcids=XwAOJf&/, 'only trash requests reach the network here');
+      assert.match(url, expected, 'only these requests reach the network here');
       trashRequests++;
       await gate;
       return ok ? { ok: true, text: async () => '[["wrb.fr","XwAOJf","[[]]"]]' } : { ok: false, status: 500, statusText: '' };
@@ -363,6 +363,7 @@ const pages = async (...args) => {
       controlButtonsListeners();
       return { Api, core, runAction, refreshAlbums, updateUI };`)(
       fakeDocument, { confirm: () => true, location: { pathname: '/', href: '' } }, { path: '/', at: 'x' }, { log() {}, error() {} }, undefined, (f) => setImmediate(f), fakeFetch);
+    const readLibrary = Api.prototype.getItemsByTakenDate;
     Api.prototype.getItemsByTakenDate = async () => { reads++; return { items: Array.from({ length: 1000 }, (_, i) => ({ mediaKey: `m${i}`, dedupKey: `d${i}`, timestamp: 1e12 })) }; };
     Api.prototype.getAlbums = async () => { albumReads++; await gate; return { items: [{ mediaKey: 'album', title: 'Album' }] }; };
     const check = (counts, busy, message) => assert.deepStrictEqual(
@@ -405,6 +406,29 @@ const pages = async (...args) => {
     check({ ...afterNewRun, albumReads: 2 }, false, 'the stopped refresh ended');
     await runAction('toTrash');
     check({ reads: 3, albumReads: 2, trashRequests: 11 }, false, 'a run works after the refresh');
+
+    // A task started from the console sets the running flag itself: no run may start next to it.
+    core.isProcessRunning = true;
+    await core.actionWithFilter('toTrash', {}, 'library');
+    core.isProcessRunning = false;
+    assert.strictEqual(reads, 3, `${when}: a run is refused next to a console task`);
+
+    // A failed read is tried 3 times, but not again after Stop.
+    Api.prototype.getItemsByTakenDate = readLibrary;
+    expected = /rpcids=lcxiM&/;
+    ok = false;
+    gate = null;
+    trashRequests = 0;
+    await assert.rejects(core.api.getItemsByTakenDate(null, null, null), /HTTP 500/);
+    assert.strictEqual(trashRequests, 3, `${when}: a request outside a run is retried`);
+    pause();
+    trashRequests = 0;
+    const failedRead = runAction('toTrash');
+    await tick();
+    stop.on.click();
+    release();
+    await failedRead;
+    assert.strictEqual(trashRequests, 1, `${when}: a failed library read is not sent again after Stop`);
   }
   console.log(`ok: ${Object.keys(cases).length + 3} date cases, 6 trash-list cases, 1 paged-read case, 2 scan cases, 11 missing-details cases, 1 complete-reply case, 1 stop case, 4 storage and quality cases, 3 upper-limit cases, 4 exclude-dates cases, 1 no-name case, 1 description case, 1 No-Location case, 1 location-visibility case, 3 hidden-location cases, 1 dry-run case, 2 export cases, 1 version case, 2 locked-move cases, 1 oldest-date case, 1 shared-key case, 1 saved-Keep case, 2 stopped-run cases`);
 })().catch((e) => { console.error(e); process.exit(1); });
