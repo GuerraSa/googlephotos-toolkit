@@ -20,7 +20,7 @@
 // ==/UserScript==
 //
 // 3.4.5
-//  - FIX: filters could match photos with unknown details. A run now stops if Google leaves any photo out of the details reply; "Size: Less than", "Max Width", "Max Height", Space, Quality and an excluded date range skip unknown values; the filename filter skips photos with no name; the location filter is offered only for Library, Search and Favorites.
+//  - FIX: filters could match photos with unknown details. A run now stops if Google leaves any photo out of the details reply; "Size: Less than", "Max Width", "Max Height", Space, Quality and an excluded date range skip unknown values; the filename filter skips photos with no name; the location filter is offered only for Library, Search and Favorites, and a run on another source is refused while one is still set.
 // 3.4.4
 //  - FIX: a confirmed duplicate group whose last "Keep" was un-ticked came back from the next scan still confirmed, with the suggested photo kept and the rest ready for the trash. It now goes back to "To review". If you ever un-ticked a group's last "Keep" in an older version, check the Duplicates tab once after updating: such a group may already be saved as confirmed with the suggested photo.
 // 3.4.3
@@ -1219,11 +1219,7 @@
       };
   }
   function bulkMediaInfo(data) {
-      // details with neither a name nor a size count as missing, not as a photo with empty details
-      return data
-          .filter((itemData) => Array.isArray(itemData?.[1]))
-          .map((itemData) => itemBulkMediaInfoParse(itemData))
-          .filter((info) => info.fileName != null || info.size != null);
+      return data.map((itemData) => itemBulkMediaInfoParse(itemData));
   }
   function downloadTokenCheckParse(data) {
       const entry = data?.[0]?.[0]?.[0]?.[2]?.[0];
@@ -2395,7 +2391,8 @@
       async extendMediaItemsWithMediaInfo(mediaItems) {
           const mediaInfoData = await this.apiUtils.getBatchMediaInfoChunked(mediaItems);
           if (!this.isProcessRunning) return []; // stopped during the read: not a failed read
-          const infoByKey = new Map(mediaInfoData.map((info) => [info.mediaKey, info]));
+          // an entry with neither a name nor a size counts as missing, not as a photo with empty details
+          const infoByKey = new Map(mediaInfoData.filter((info) => info.fileName != null || info.size != null).map((info) => [info.mediaKey, info]));
           // Without its details a photo can pass a filter it should fail, and the action would run on it.
           const missing = mediaItems.filter((item) => !infoByKey.has(item.mediaKey)).length;
           if (missing) throw new Error(`Could not read the details of ${missing} photo(s), so the filters can't be trusted. Nothing was changed. Try again.`);
@@ -2936,6 +2933,12 @@
       const filtersForm = document.querySelector('.filters-form');
       if (filtersForm && !filtersForm.checkValidity()) {
           filtersForm.reportValidity();
+          return;
+      }
+      // a hidden filter is left out of the form data, so the action would run on every photo of this source
+      const location = document.querySelector('.location');
+      if (location?.style.display === 'none' && hasChangedFromDefault(location)) {
+          log('A Location filter is still set, but this source has no location data. Reset the filters, or go back to the Library to clear it.', 'error');
           return;
       }
       const filter = getFormData('.filters-form');

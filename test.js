@@ -168,6 +168,17 @@ const pages = async (...args) => {
       assert.strictEqual(!input.disabled, offered, `location filter for ${source}`);
     }
 
+    // A location filter that is hidden but still set would be dropped silently, and the whole album would match.
+    const runSrc = between('function hasChangedFromDefault(container)', 'function highlightActiveFilters()') + between('async function runAction(', 'function showContainer(');
+    for (const [hidden, set, runs] of [[true, true, 0], [true, false, 1], [false, true, 1]]) {
+      let started = 0;
+      const radio = { checked: set, defaultChecked: false }, el = { classList: { add() {}, remove() {} } };
+      const location = { style: { display: hidden ? 'none' : '' }, querySelectorAll: (s) => (s.includes('radio') ? [radio] : []) };
+      await new Function('document', 'core', 'actions', 'currentSource', 'isActionAllowed', 'getFormData', 'validateFilter', 'disableActionBar', 'updateUI', 'showActionButtons', 'log', `${runSrc}; return runAction('toTrash');`)(
+        { querySelector: (s) => (s === '.location' ? location : null), getElementById: () => el }, { actionWithFilter: async () => { started++; } }, [{ elementId: 'toTrash' }], () => 'albums', () => true, () => ({}), () => null, () => {}, () => {}, () => {}, () => {});
+      assert.strictEqual(started, runs, `location filter hidden: ${hidden}, set: ${set}`);
+    }
+
     // Without a details filter, failed details must not get in the way: names in a preview and in an export are optional.
     assert.deepStrictEqual(await run({}, fail, { dryRun: true }), []);
     assert(logged(/DRY RUN: 2 item/) && logged(/\] {3}a {2}\(/) && logged(/\] {3}b {2}\(/), 'dry run still lists the items');
@@ -175,6 +186,8 @@ const pages = async (...args) => {
     app.ApiUtils.prototype.downloadTextFile = (name, content) => { csv = content; };
     await run({}, fail, { action: 'exportMetadata' });
     assert.deepStrictEqual(csv.trim().split('\r\n').slice(1).map((row) => row.split(',')[0]), ['a', 'b'], 'export still has every row');
+    await run({}, (keys) => keys.map((k) => entry(k, { name: null, size: null, description: 'kept' })), { action: 'exportMetadata' });
+    assert.strictEqual(csv.match(/kept/g)?.length, 2, 'export keeps what a photo without a name and size does have');
   }
 
   // 6. The window's footer shows GPTK_VERSION: it must be the version the browser installed.
@@ -321,5 +334,5 @@ const pages = async (...args) => {
     await button(/^Scan$/).on.click();
     assert.deepStrictEqual(decisions(), [['notdup', ['v1']]], `${when}: "not duplicates" is restored without a Keep`);
   }
-  console.log(`ok: ${Object.keys(cases).length + 3} date cases, 6 trash-list cases, 1 paged-read case, 2 scan cases, 11 missing-details cases, 1 complete-reply case, 1 stop case, 4 storage and quality cases, 3 upper-limit cases, 4 exclude-dates cases, 1 no-name case, 1 description case, 1 No-Location case, 1 location-visibility case, 1 dry-run case, 1 export case, 1 version case, 2 locked-move cases, 1 oldest-date case, 1 shared-key case, 1 saved-Keep case`);
+  console.log(`ok: ${Object.keys(cases).length + 3} date cases, 6 trash-list cases, 1 paged-read case, 2 scan cases, 11 missing-details cases, 1 complete-reply case, 1 stop case, 4 storage and quality cases, 3 upper-limit cases, 4 exclude-dates cases, 1 no-name case, 1 description case, 1 No-Location case, 1 location-visibility case, 3 hidden-location cases, 1 dry-run case, 2 export cases, 1 version case, 2 locked-move cases, 1 oldest-date case, 1 shared-key case, 1 saved-Keep case`);
 })().catch((e) => { console.error(e); process.exit(1); });
