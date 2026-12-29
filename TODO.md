@@ -17,7 +17,7 @@ Small open items: bugs and requests that aren't in a phase of `docs/ROADMAP.md` 
 - [ ] Make a stopped run stay stopped
   Where: googlephotos-toolkit.user.js:2483-2539 (`actionWithFilter`), 2564 (`updateUI`), 2898 (`runAction`), 3018-3040 (`refreshAlbums`) and 3049 (Stop), plus test.js. Stop only clears `isProcessRunning`. A new run or an album refresh sets it again, and an old run still waiting on a request then carries on, even if it was trashing. From the audit, found by reading: reproduce it first.
   Done when: a test stops a trash run during a request, then tries a new run and an album refresh. Both are refused until the old run has ended, the old run sends no more trash requests, and a new run works afterwards.
-- [ ] Never let a filter match a photo whose details are unknown
+- [x] Never let a filter match a photo whose details are unknown
   Where: googlephotos-toolkit.user.js:2385 (`extendMediaItemsWithMediaInfo`), 2067, 2080, 2082, 2151 and 2656, plus test.js. A missing size, width or height counts as 0, so "Less than" and the maximums match it. "No location" matches every album, shared-link and Locked Folder item, because those never get location data. From the audit, found by reading: reproduce it first.
   Done when: tests show that an empty details reply, or one that omits a requested photo, stops the run and says how many are missing. Less Than, Max Width and Max Height skip items with no value. A photo that simply has no description still passes "Description: Exclude". The location filter is hidden for albums, shared links and the Locked Folder. Dry-run previews and metadata export still work when details fail.
 - [ ] Stop on every incomplete read

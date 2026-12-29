@@ -19,6 +19,8 @@
 // @noframes
 // ==/UserScript==
 //
+// 3.4.5
+//  - FIX: filters could match photos with unknown details. A run now stops if Google leaves any photo out of the details reply; "Size: Less than", "Max Width", "Max Height", Space, Quality and an excluded date range skip unknown values; the filename filter skips photos with no name; the location filter is offered only for Library, Search and Favorites, and a run on another source is refused while one is still set.
 // 3.4.4
 //  - FIX: a confirmed duplicate group whose last "Keep" was un-ticked came back from the next scan still confirmed, with the suggested photo kept and the rest ready for the trash. It now goes back to "To review". If you ever un-ticked a group's last "Keep" in an older version, check the Duplicates tab once after updating: such a group may already be saved as confirmed with the suggested photo.
 // 3.4.3
@@ -1139,9 +1141,9 @@
           timezoneOffset: itemData?.[1]?.[7],
           creationTimestamp: itemData?.[1]?.[8],
           size: itemData?.[1]?.[9],
-          takesUpSpace: tail?.[0] === undefined ? null : tail[0] === 1,
+          takesUpSpace: tail?.[0] == null ? null : tail[0] === 1,
           spaceTaken: tail?.[1],
-          isOriginalQuality: tail?.[2] === undefined ? null : tail[2] === 2,
+          isOriginalQuality: tail?.[2] == null ? null : tail[2] === 2,
       };
   }
   function itemInfoExtParse(itemData) {
@@ -1170,9 +1172,9 @@
           cameraInfo: info?.[23],
           albums: info?.[19]?.map((album) => albumParse(album)),
           source,
-          takesUpSpace: info?.[30]?.[0] === undefined ? null : info[30][0] === 1,
+          takesUpSpace: info?.[30]?.[0] == null ? null : info[30][0] === 1,
           spaceTaken: info?.[30]?.[1],
-          isOriginalQuality: info?.[30]?.[2] === undefined ? null : info[30][2] === 2,
+          isOriginalQuality: info?.[30]?.[2] == null ? null : info[30][2] === 2,
           // 3.3.0 crashed here when field 12 was missing (`[12].filter` without `?.`)
           savedToYourPhotos: !containsCode(info?.[12], 20),
           owner,
@@ -1202,9 +1204,9 @@
           downloadOriginalUrl: itemData?.[7],
           savedToYourPhotos: extObj?.[163238866]?.length > 0,
           isArchived: itemData?.[0]?.[13],
-          takesUpSpace: space?.[0] === undefined ? null : space[0] === 1,
+          takesUpSpace: space?.[0] == null ? null : space[0] === 1,
           spaceTaken: space?.[1],
-          isOriginalQuality: space?.[2] === undefined ? null : space[2] === 2,
+          isOriginalQuality: space?.[2] == null ? null : space[2] === 2,
           isFavorite: extObj?.[163238866]?.[0],
           duration: extObj?.[76647426]?.[0],
           isLivePhoto: Boolean(extObj?.[146008172]),
@@ -2049,7 +2051,7 @@
       log('Filtering by filename');
       const regex = new RegExp(filter.fileNameRegex ?? '');
       const exclude = filter.fileNameMatchType === 'exclude';
-      const result = mediaItems.filter((item) => regex.test(item.fileName ?? '') !== exclude);
+      const result = mediaItems.filter((item) => item.fileName != null && regex.test(item.fileName) !== exclude);
       log(`Item count after filtering: ${result.length}`);
       return result;
   }
@@ -2066,7 +2068,7 @@
       let result = mediaItems;
       const hi = parseSize(filter.higherBoundarySize);
       const lo = parseSize(filter.lowerBoundarySize);
-      if (hi > 0) result = result.filter((item) => (item.size ?? 0) < hi);
+      if (hi > 0) result = result.filter((item) => (item.size ?? Infinity) < hi);
       if (lo > 0) result = result.filter((item) => (item.size ?? 0) > lo);
       log(`Item count after filtering: ${result.length}`);
       return result;
@@ -2079,9 +2081,9 @@
       const minH = parseSize(filter.minHeight);
       const maxH = parseSize(filter.maxHeight);
       if (minW > 0) result = result.filter((item) => (item.resWidth ?? 0) >= minW);
-      if (maxW > 0) result = result.filter((item) => (item.resWidth ?? 0) <= maxW);
+      if (maxW > 0) result = result.filter((item) => (item.resWidth ?? Infinity) <= maxW);
       if (minH > 0) result = result.filter((item) => (item.resHeight ?? 0) >= minH);
-      if (maxH > 0) result = result.filter((item) => (item.resHeight ?? 0) <= maxH);
+      if (maxH > 0) result = result.filter((item) => (item.resHeight ?? Infinity) <= maxH);
       log(`Item count after filtering: ${result.length}`);
       return result;
   }
@@ -2122,6 +2124,7 @@
       const key = filter.dateType === 'uploaded' ? 'creationTimestamp' : 'timestamp';
       const exclude = filter.intervalType === 'exclude';
       const result = mediaItems.filter((item) => {
+          if (item[key] == null) return false; // unknown date: "Exclude" must not match it either
           const inRange = item[key] >= lo && item[key] <= hi;
           return exclude ? !inRange : inRange;
       });
@@ -2150,7 +2153,8 @@
       log('Filtering by location');
       let result = mediaItems;
       if (filter.hasLocation === 'true') result = result.filter((item) => item.geoLocation?.coordinates?.length);
-      else if (filter.hasLocation === 'false') result = result.filter((item) => !item.geoLocation?.coordinates?.length);
+      // only items that carry location data can be known to have none
+      else if (filter.hasLocation === 'false') result = result.filter((item) => item.geoLocation && !item.geoLocation.coordinates?.length);
       const south = parseFloat(filter.boundSouth ?? '');
       const west = parseFloat(filter.boundWest ?? '');
       const north = parseFloat(filter.boundNorth ?? '');
@@ -2386,9 +2390,12 @@
       }
       async extendMediaItemsWithMediaInfo(mediaItems) {
           const mediaInfoData = await this.apiUtils.getBatchMediaInfoChunked(mediaItems);
-          // Without its name or size a photo passes "Exclude" and "Less than", and the action would run on it.
-          if (mediaInfoData.failedItems) throw new Error(`Could not read the details of ${mediaInfoData.failedItems} photo(s), so the filters can't be trusted. Nothing was changed. Try again.`);
-          const infoByKey = new Map(mediaInfoData.map((info) => [info.mediaKey, info]));
+          if (!this.isProcessRunning) return []; // stopped during the read: not a failed read
+          // an entry with neither a name nor a size counts as missing, not as a photo with empty details
+          const infoByKey = new Map(mediaInfoData.filter((info) => info.fileName != null || info.size != null).map((info) => [info.mediaKey, info]));
+          // Without its details a photo can pass a filter it should fail, and the action would run on it.
+          const missing = mediaItems.filter((item) => !infoByKey.has(item.mediaKey)).length;
+          if (missing) throw new Error(`Could not read the details of ${missing} photo(s), so the filters can't be trusted. Nothing was changed. Try again.`);
           return mediaItems.map((item) => ({ ...item, ...infoByKey.get(item.mediaKey) }));
       }
       /**
@@ -2406,7 +2413,7 @@
           const hasRange = lo !== -Infinity || hi !== Infinity;
           const include = filter.intervalType !== 'exclude';
           const inRange = (t) => t >= lo && t <= hi;
-          const keep = !hasRange ? () => true : include ? inRange : (t) => !inRange(t);
+          const keep = !hasRange ? () => true : include ? inRange : (t) => t != null && !inRange(t);
           const mediaItems = [];
           let nextPageId = null;
           let nextPageTimestamp = hasRange && include && hi !== Infinity ? hi : null;
@@ -2446,7 +2453,7 @@
               const items = mediaPage.items ?? [];
               if (!items.length) continue;
               const inRange = (item) => item.creationTimestamp >= lo && item.creationTimestamp <= hi;
-              const pageItems = items.filter((item) => (include ? inRange(item) : !inRange(item)));
+              const pageItems = items.filter((item) => (include ? inRange(item) : item.creationTimestamp != null && !inRange(item)));
               if (pageItems.length) {
                   log(`Found ${pageItems.length} items`);
                   mediaItems.push(...pageItems);
@@ -2655,7 +2662,7 @@
           show('quality', notTrash);
           show('size', notTrash);
           show('resolution', notTrash);
-          show('location', notTrash);
+          show('location', libraryLike);
           show('filename', notTrash);
           show('description', notTrash);
           show('space', notTrash);
@@ -2926,6 +2933,12 @@
       const filtersForm = document.querySelector('.filters-form');
       if (filtersForm && !filtersForm.checkValidity()) {
           filtersForm.reportValidity();
+          return;
+      }
+      // a hidden filter is left out of the form data, so the action would run on every photo of this source
+      const location = document.querySelector('.location');
+      if (location?.style.display === 'none' && hasChangedFromDefault(location)) {
+          log('A Location filter is still set, but this source has no location data. Reset the filters, or go back to the Library to clear it.', 'error');
           return;
       }
       const filter = getFormData('.filters-form');
