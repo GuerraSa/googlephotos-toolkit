@@ -41,7 +41,7 @@ Small open items: bugs and requests that aren't in a phase of `docs/ROADMAP.md` 
 - [ ] Finish Phase 1's tests and check the whole script
   Where: test.js, scripts/checks.sh:67 and Phase 1 in docs/ROADMAP.md. Do it after the photo-safety fixes above, so the tests don't lock in those bugs.
   Done when: tests cover each remaining filter and every source with every action (`isActionAllowed`), and each test fails when its code is broken on purpose. `scripts/checks.sh` also runs `node --check googlephotos-toolkit.user.js`. The Phase 1 items are ticked.
-- [ ] Close Phase 0 and correct the documents
+- [x] Close Phase 0 and correct the documents
   Where: Phase 0 in docs/ROADMAP.md, docs/chats/NEXT.md, README.md:73 and AGENTS.md:72
   Done when: Phase 0's CI item is ticked with a link to a merged pull request that passed CI and both reviews, or NEXT.md says what is missing. The test lists match `test.js`, and AGENTS.md:72 says this public repo never uses the owner's machine as a runner.
 - [ ] Publish releases from a version tag (Phase 2)
