@@ -38,7 +38,7 @@ Small open items: bugs and requests that aren't in a phase of `docs/ROADMAP.md` 
 - [ ] Protect the Duplicate Finder's log against spreadsheet formulas
   Where: googlephotos-toolkit.user.js:3509 (`downloadLog`). It only doubles quotes, so a photo whose file name starts with `=`, `+`, `-` or `@` puts a cell in the log that a spreadsheet can read as a formula. The metadata export already prevents this in `toCsvValue` (line 1643). Reproduced in Node with a made-up name.
   Done when: a test downloads a log with such names and those cells start with a single quote, while ordinary names are unchanged.
-- [ ] Finish Phase 1's tests and check the whole script
+- [x] Finish Phase 1's tests and check the whole script
   Where: test.js, scripts/checks.sh:67 and Phase 1 in docs/ROADMAP.md. Do it after the photo-safety fixes above, so the tests don't lock in those bugs.
   Done when: tests cover each remaining filter and every source with every action (`isActionAllowed`), and each test fails when its code is broken on purpose. `scripts/checks.sh` also runs `node --check googlephotos-toolkit.user.js`. The Phase 1 items are ticked.
 - [x] Close Phase 0 and correct the documents
