@@ -83,7 +83,26 @@ const pages = async (...args) => {
   await f.scan();
   assert.deepStrictEqual(f.toTrash().map((x) => x.it.k), [], 'a failed scan must not offer photos from the old groups');
 
-  // 5. A filter must never match a photo whose details are unknown. Runs the real run logic and parsers on fake replies.
+  // Check the source rules independently of the buttons that use them.
+  {
+    const allowed = new Function(`${between('const SOURCE_ONLY_ACTIONS', '//  Response parsers')} return isActionAllowed;`)();
+    const actions = new Function(`${between('const actions = [', 'const actionWarnings')} return actions;`)();
+    const ordinary = ['toExistingAlbum', 'toNewAlbum', 'toTrash', 'toArchive', 'unArchive', 'toFavorite',
+      'unFavorite', 'lock', 'copyDescFromOther', 'setDateFromFilename', 'exportMetadata'];
+    const expected = {
+      library: ordinary, search: ordinary, favorites: ordinary, sharedLinks: ordinary,
+      albums: [...ordinary, 'removeFromAlbum'],
+      trash: ['restoreTrash', 'exportMetadata'], lockedFolder: ['unLock', 'exportMetadata'],
+    };
+    assert.deepStrictEqual(actions.map((a) => a.elementId).sort(), [...new Set(Object.values(expected).flat())].sort());
+    for (const [source, permitted] of Object.entries(expected)) {
+      for (const { elementId } of actions) {
+        assert.strictEqual(allowed(elementId, source), permitted.includes(elementId), `${source}: ${elementId}`);
+      }
+    }
+  }
+
+  // 5. Run the real filters and parsers on fake replies.
   {
     let lines = [], trashed = [], library = [], reply;
     const record = (line) => lines.push(line);
@@ -109,7 +128,68 @@ const pages = async (...args) => {
     const logged = (pattern) => lines.some((line) => pattern.test(line));
     const byName = { fileNameRegex: 'keep', fileNameMatchType: 'exclude' };
 
+    const core = new app.Core();
+    core.isProcessRunning = true;
+    const check = async (items, filter, want) => {
+      const result = await core.applyFilters(items, filter, 'search');
+      assert.deepStrictEqual(result, want, JSON.stringify(filter));
+    };
+    const a = { mediaKey: 'a', dedupKey: 'A', duration: 1000, isFavorite: true, isOwned: false, isPartialUpload: true, isArchived: false };
+    const b = { mediaKey: 'b', dedupKey: 'B', isLivePhoto: true, isFavorite: false, isOwned: true, isPartialUpload: false, isArchived: true };
+    const unknown = {};
+    const items = [a, b, unknown];
+    for (const [filter, want] of [
+      [{ mediaKeyRegex: '^a$' }, [a]], [{ mediaKeyRegex: '^a$', mediaKeyMatchType: 'exclude' }, [b, unknown]],
+      [{ type: 'video' }, [a]], [{ type: 'image' }, [b, unknown]], [{ type: 'live' }, [b]],
+      [{ favorite: 'true' }, [a]], [{ favorite: 'false' }, [b, unknown]], [{ excludeFavorites: 'true' }, [b, unknown]],
+      [{ owned: 'true' }, [b, unknown]], [{ owned: 'false' }, [a]],
+      [{ uploadStatus: 'full' }, [b]], [{ uploadStatus: 'partial' }, [a]],
+      [{ archived: 'true' }, [b]], [{ archived: 'false' }, [a, unknown]],
+    ]) await check(items, filter, want);
+
+    const short = { duration: 999 }, long = { duration: 1001 };
+    await check([short, a, long, unknown], { minDuration: '1' }, [a, long]);
+    await check([short, a, long, unknown], { maxDuration: '1' }, [short, a]);
+    const wide = { resWidth: 101, resHeight: 99 }, tall = { resWidth: 99, resHeight: 101 };
+    const square = { resWidth: 100, resHeight: 100 };
+    for (const [limit, other] of [['minWidth', wide], ['maxWidth', tall], ['minHeight', tall], ['maxHeight', wide]]) {
+      await check([square, wide, tall, unknown], { [limit]: '100' }, [square, other]);
+    }
+    const dates = { lowerBoundaryDate: '2020-01-01', higherBoundaryDate: '2021-01-01' };
+    const first = { timestamp: Date.UTC(2020, 0), creationTimestamp: Date.UTC(2019, 0) };
+    const last = { timestamp: Date.UTC(2021, 0), creationTimestamp: Date.UTC(2020, 0) };
+    const later = { timestamp: Date.UTC(2022, 0), creationTimestamp: Date.UTC(2021, 0) };
+    await check([first, last, later, unknown], { ...dates, dateType: 'taken' }, [first, last]);
+    await check([first, last, later, unknown], { ...dates, dateType: 'uploaded' }, [last, later]);
+
+    const point = (...coordinates) => ({ geoLocation: { coordinates } });
+    const sw = point(-10, -20), ne = point(10e7, 20e7), center = point(0, 0), empty = point();
+    const box = { boundSouth: '-10', boundWest: '-20', boundNorth: '10', boundEast: '20' };
+    await check([center, empty, unknown], { hasLocation: 'true' }, [center]);
+    await check([center, empty, unknown], { hasLocation: 'false' }, [empty]);
+    const outside = [point(-11, 0), point(11, 0), point(0, -21), point(0, 21)];
+    await check([sw, ne, center, ...outside, point(0), point('bad', 0), empty, unknown], box, [sw, ne, center]);
+    await check([sw, ne, center], { ...box, boundWest: '20', boundEast: '-20' }, [sw, ne]);
+
+    // Exclusions use the deduplication key even when another source gives a different media key.
+    const c = { mediaKey: 'c', dedupKey: 'C' };
+    const copies = async (id) => [{ mediaKey: 'copy-' + id, dedupKey: id.toUpperCase() }];
+    core.apiUtils.getAllMediaInAlbum = copies;
+    core.apiUtils.getAllSharedLinks = async () => [{ linkId: 'b' }, { linkId: 'c' }];
+    core.apiUtils.getAllMediaInSharedLink = copies;
+    await check([a, b, c], { albumsExclude: 'a' }, [b, c]);
+    await check([a, b, c], { albumsExclude: ['a', 'b'] }, [c]);
+    await check([a, b, c], { excludeShared: 'true' }, [a]);
+
     library = ['a', 'b', 'c'].map((k) => raw(k));
+    const sizes = full({ a: { size: 99 }, b: { size: 100 }, c: { size: 101 } });
+    assert.deepStrictEqual(await run({ lowerBoundarySize: '100' }, sizes), ['d-c'], 'strict lower size');
+    assert.deepStrictEqual(await run({ lowerBoundarySize: '5' }, full({ b: { size: null } })), ['d-a', 'd-c'], 'missing size');
+    assert.deepStrictEqual(await run({ higherBoundarySize: '100' }, sizes), ['d-a'], 'strict upper size');
+    assert.deepStrictEqual(await run({ sortBySize: 'true' }, sizes), ['d-c', 'd-b', 'd-a'], 'largest first');
+    const names = full({ a: { name: 'keep.jpg' }, b: { description: 'keep' }, c: { name: null } });
+    assert.deepStrictEqual(await run({ fileNameRegex: '^keep' }, names), ['d-a'], 'include filename');
+    assert.deepStrictEqual(await run({ descriptionRegex: '^keep' }, names), ['d-b'], 'include description');
     for (const [when, answer, missing, settings] of [
       ['empty reply', () => [], 3],
       ['one photo left out', (keys) => full()(keys.slice(1)), 1],
@@ -142,6 +222,16 @@ const pages = async (...args) => {
     assert.deepStrictEqual(await run({ higherBoundarySize: '100' }, full({ b: { size: 1000 }, c: { size: null } })), ['d-a'], 'Less Than');
     library = [raw('a'), raw('b', 1000), raw('c', null)];
     for (const limit of ['maxWidth', 'maxHeight']) assert.deepStrictEqual(await run({ [limit]: '100' }, full()), ['d-a'], limit);
+
+    // The library filters dates during the read, before applyFilters.
+    library = [first, last, later, unknown].map(({ timestamp, creationTimestamp }, i) => {
+      const row = raw(String(i));
+      row[2] = timestamp;
+      row[5] = creationTimestamp;
+      return row;
+    });
+    assert.deepStrictEqual(await run({ ...dates, dateType: 'taken' }, full()), ['d-0', 'd-1'], 'library taken dates');
+    assert.deepStrictEqual(await run({ ...dates, dateType: 'uploaded' }, full()), ['d-1', 'd-2'], 'library upload dates');
 
     // Excluding a date range must not match a photo without a date.
     library = [raw('a'), raw('b'), raw('c')];
@@ -223,7 +313,7 @@ const pages = async (...args) => {
       getAlbumPage: async () => ({ items: ['x2', 'y2', 'shared', 'x3', 'y3'].map((dedupKey) => ({ dedupKey })) }),
       getItemsByTakenDate: async () => { reads++; return { items: library }; },
       getBatchMediaInfo: async (keys) => keys.map((k) => ({ mediaKey: k, fileName: `${k[0]}.jpg`, size: 1 })),
-      addItemsToAlbum: async (keys) => { sent.push(`album ${keys}`); if (sent.length === 1 && confirms === 1) await paused; if (failAlbum) { failAlbum = false; throw new Error('HTTP 500'); } },
+      addItemsToAlbum: async (keys, album) => { sent.push(`${album} ${keys}`); if (sent.length === 1 && confirms === 1) await paused; if (failAlbum) { failAlbum = false; throw new Error('HTTP 500'); } },
       setItemsTimestamp: async (list) => { sent.push(`date ${list.map((x) => `${x.dedupKey} ${x.timestampSec}`)}`); },
       moveItemsToTrash: async (keys) => { sent.push(`trash ${keys}`); },
     };
@@ -431,5 +521,5 @@ const pages = async (...args) => {
     await failedRead;
     assert.strictEqual(trashRequests, 1, `${when}: a failed library read is not sent again after Stop`);
   }
-  console.log(`ok: ${Object.keys(cases).length + 3} date cases, 6 trash-list cases, 1 paged-read case, 2 scan cases, 11 missing-details cases, 1 complete-reply case, 1 stop case, 4 storage and quality cases, 3 upper-limit cases, 4 exclude-dates cases, 1 no-name case, 1 description case, 1 No-Location case, 1 location-visibility case, 3 hidden-location cases, 1 dry-run case, 2 export cases, 1 version case, 2 locked-move cases, 1 oldest-date case, 1 shared-key case, 1 saved-Keep case, 2 stopped-run cases`);
+  console.log(`ok: 98 source/action pairs, filter matches and boundaries, ${Object.keys(cases).length + 3} date cases, 6 trash-list cases, 1 paged-read case, 2 scan cases, 11 missing-details cases, 1 complete-reply case, 1 stop case, 4 storage and quality cases, 3 upper-limit cases, 4 exclude-dates cases, 1 no-name case, 1 description case, 1 No-Location case, 1 location-visibility case, 3 hidden-location cases, 1 dry-run case, 2 export cases, 1 version case, 2 locked-move cases, 1 oldest-date case, 1 shared-key case, 1 saved-Keep case, 2 stopped-run cases`);
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -64,6 +64,7 @@ elif [ -f settings.gradle.kts ] || [ -f settings.gradle ]; then
 fi
 
 # Anything else goes here, as: run <name> <command...>
+run syntax node --check googlephotos-toolkit.user.js
 run test node test.js
 
 if [ "$ran" -eq 0 ]; then
