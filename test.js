@@ -166,6 +166,7 @@ const pages = async (...args) => {
       const input = { disabled: false }, location = { style: {}, querySelectorAll: () => [input] };
       new Function('document', 'isActiveTab', `${visibilitySrc}; updateFilterVisibility();`)({ querySelector: (s) => (s === '.location' ? location : null) }, (tab) => tab === source);
       assert.strictEqual(!input.disabled, offered, `location filter for ${source}`);
+      assert.strictEqual(location.style.display, offered ? '' : 'none', `location filter visibility for ${source}`);
     }
 
     // A location filter that is hidden but still set would be dropped silently, and the whole album would match.
