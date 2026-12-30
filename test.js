@@ -170,12 +170,36 @@ const pages = async (...args) => {
   const emptyAlbum = { getAlbums: async () => ({ items: [{ ...album, itemCount: 0 }] }), getAlbumPage: async () => null };
   assert.match((await tryScan('album', emptyAlbum)).message, /No photos/);
   assert.strictEqual((await tryScan('library', emptyAlbum)).groups.length, 1);
+  // Google has no name or no size for some photos: the scan goes on without them in "Same name + size".
+  assert.strictEqual((await tryScan('library', { getBatchMediaInfo: async keys => keys.map(mediaKey => ({ mediaKey, fileName: null, size: 1 })) })).groups.length, 1);
+  // An empty page that names a next page is not the end.
+  {
+    const pages = async (ts, source, pid) => pid ? { items: photos } : { items: [], nextPageId: 'more' };
+    assert.strictEqual((await tryScan('library', { getItemsByTakenDate: pages })).groups.length, 1);
+    u.api.getItemsByTakenDate = pages;
+    assert.deepStrictEqual(await u.getLibraryItemsByTakenDate({}), photos);
+  }
+  // An album list that comes back empty on a rescan keeps the old list and stops.
+  {
+    let albums = [album];
+    const state = { opts: { ...S.opts, source: 'library', moment: true }, status: {}, groups: [], srcSelect: menu() };
+    const reader = finder(() => ({
+      getAlbums: async () => albums && { items: albums }, getAlbumPage: async () => ({ items: photos }),
+      getItemsByTakenDate: async () => ({ items: photos }), getBatchMediaInfo: details,
+    }), state);
+    state.albumsReady = reader.loadAlbumList();
+    await reader.scan();
+    albums = null;
+    await reader.scan();
+    assert.match(state.message, /^Scan failed: .*album list/i);
+    assert.strictEqual(state.albums.length, 1);
+  }
   for (const recover of [true, false]) {
     let attempts = 0;
     const state = await tryScan('library', { getBatchMediaInfo: async keys => {
       if (++attempts === 1) throw new Error('HTTP 429');
       if (recover && attempts === 3) return details(keys);
-      return keys.map(mediaKey => ({ mediaKey, fileName: 'copy.jpg' }));
+      return keys.map(mediaKey => ({ mediaKey }));
     } });
     assert.strictEqual(attempts, 3);
     assert.strictEqual(state.groups.length, recover ? 1 : 0);
@@ -192,7 +216,7 @@ const pages = async (...args) => {
       getItemsByTakenDate: async () => ({ items: many }),
       getBatchMediaInfo: async keys => {
         requests.push(keys[0]);
-        if (keys[0] === '0') return keys.map(mediaKey => ({ mediaKey, fileName: 'copy.jpg' }));
+        if (keys[0] === '0') return keys.map(mediaKey => ({ mediaKey }));
         await tick();
         completed++;
         return details(keys);
