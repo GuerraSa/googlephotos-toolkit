@@ -48,8 +48,10 @@ assert.deepStrictEqual(toTrash({ items: [...items, { k: 'e', d: 'E' }, { k: 'b2'
 
 // 3. Paged reads: a failed page must stop the run, not return a partial list
 //    (a partial "Exclude Albums" list would let Move to Trash hit photos that are in albums).
-const getAllItemsSrc = between('async getAllItems(', 'async getAllAlbums()');
-const Utils = new Function('log', `return class { constructor() { this.core = { isProcessRunning: true }; this.api = {}; } ${getAllItemsSrc} }`)(() => {});
+const pageHelper = between('function checkedPage(', '(function () {');
+const getAllItemsSrc = between('async getAllItems(', 'async getAllTrashItems()') +
+  between('async getLibraryItemsByTakenDate(', '/** Logs a short preview');
+const Utils = new Function('log', `${pageHelper} ${between('function dateBounds(', 'function filterByDate(')} return class { constructor() { this.core = { isProcessRunning: true }; this.isProcessRunning = true; this.api = {}; } ${getAllItemsSrc} }`)(() => {});
 const pages = async (...args) => {
   const pageId = args[args.length - 1];
   if (!pageId) return { items: [{ dedupKey: 'a' }], nextPageId: 'p2' };
@@ -61,16 +63,23 @@ const pages = async (...args) => {
 
   // 4. A scan that fails halfway has already replaced the photo list: the old groups would point at other photos.
   const scanSrc = between('  async function scan() {', '  function rank(a, b) {');
-  const finder = (api) => new Function('S', 'api', `
+  const finder = (api, state = S) => new Function('S', 'api', `
+    ${pageHelper} ${between('async function loadAlbumList()', '/* ------------------------------------------------------------------ scan */')}
+    const setTimeout = f => f(), h = (_, attrs) => attrs;
     let scanning = false, applying = false;
-    const setStatus = () => {}, renderAll = () => {}, renderBar = () => {}, load = () => ({}), console = { error() {} };
+    const setStatus = t => S.message = t, renderAll = () => {}, renderBar = () => {}, load = () => ({}), console = { error() {} };
     const lower = (s) => s.toLowerCase(), stemOf = lower, rank = () => 0;
-    const chunks = (list) => [list], pool = async (list, n, f) => { for (const x of list) await f(x); };
+    ${between('const chunks = (a, n)', 'const thumb =')}
     ${scanSrc} ${toTrashSrc}
-    return { scan, toTrash };`)(S, api);
-  const S = { items: [], groups: [], albums: [{ mediaKey: 'album', title: 'Album' }], status: {}, opts: { source: 'library', type: 'both', same: true } };
+    return { scan, toTrash, loadAlbumList };`)(state, api);
+  const menu = () => ({
+    options: [{ value: 'library' }],
+    append(option) { this.options.push(option); },
+  });
+  const S = { srcSelect: menu(), items: [], groups: [], albums: [{ mediaKey: 'album', title: 'Album' }], status: {}, opts: { source: 'library', type: 'both', same: true } };
   let library = ['copy1', 'copy2'], albumFails = false;
   const f = finder(() => ({
+    getAlbums: async () => ({ items: S.albums }),
     getItemsByTakenDate: async () => ({ items: library.map((k) => ({ mediaKey: k, dedupKey: k })) }),
     getBatchMediaInfo: async (keys) => keys.map((k) => ({ mediaKey: k, fileName: k.replace(/\d/, ''), size: 1 })),
     getAlbumPage: async () => { if (albumFails) throw new Error('HTTP 429'); return { items: [] }; },
@@ -83,11 +92,179 @@ const pages = async (...args) => {
   await f.scan();
   assert.deepStrictEqual(f.toTrash().map((x) => x.it.k), [], 'a failed scan must not offer photos from the old groups');
 
+  const photos = ['a', 'b'].map(mediaKey => ({ mediaKey, dedupKey: mediaKey, timestamp: 5, creationTimestamp: 5 }));
+  const album = { mediaKey: 'album', title: 'Album', itemCount: 2 };
+  const badPages = [pages, ...[null, { items: [] }].map(empty => async (...args) =>
+    args.at(-1) ? empty : { items: [photos[0]], nextPageId: 'p2' })];
+  const u = new Utils();
+  for (const read of [
+    () => u.getAllItems(u.api.getAlbums),
+    () => u.getAllMediaInAlbum('album'),
+    async () => (await u.getAllMediaInAlbumWithContext('album')).items,
+    () => u.getLibraryItemsByTakenDate({}),
+    () => u.getLibraryItemsByUploadDate({}),
+  ]) {
+    for (const reply of [...badPages, async () => null]) {
+      u.api = { getAlbums: reply, getAlbumPage: reply, getItemsByTakenDate: reply, getItemsByUploadedDate: reply };
+      if (badPages.includes(reply)) await assert.rejects(read(), /HTTP 429|incomplete/i, String(read));
+      else assert.deepStrictEqual(await read(), []);
+    }
+  }
+  await assert.rejects(u.getAllMediaInAlbum('album', 2), /incomplete/i);
+  await assert.rejects(u.getAllMediaInAlbumWithContext('album', 2), /incomplete/i);
+  await assert.rejects(u.getAllMediaInSharedLink('link', 2), /incomplete/i);
+  {
+    const saved = { ...album, isShared: false };
+    const core = new Function('getFromStorage', 'log', 'apiUtils', `return {
+      apiUtils, isProcessRunning: true,
+      ${between('async fetchMediaItems(', 'async applyFilters(')},
+      ${between('async excludeAlbumItems(', 'async excludeSharedItems(')}
+    };`)(() => [saved], () => {}, u);
+    u.api.getAlbumPage = async () => ({ items: [] });
+    const include = () => core.fetchMediaItems('albums', { albumsInclude: ['album'] });
+    const exclude = () => core.excludeAlbumItems(photos, { albumsExclude: ['album'] });
+    await assert.rejects(include(), /Refresh albums/i);
+    await assert.rejects(exclude(), /Refresh albums/i);
+    saved.itemCount = 0;
+    assert.deepStrictEqual(await include(), []);
+    assert.deepStrictEqual(await exclude(), photos);
+  }
+  u.api.getAlbumPage = async () => ({ itemCount: 0, items: [] });
+  assert.deepStrictEqual(await u.getAllMediaInAlbum('album', 2), [], 'emptied since the last album refresh');
+  u.api.getAlbumPage = async () => ({ itemCount: 2, items: [] });
+  await assert.rejects(u.getAllMediaInAlbum('album'), /incomplete/i);
+  const dates = [];
+  u.api.getItemsByTakenDate = async ts => {
+    dates.push(ts);
+    return ts === null ? { items: photos, lastItemTimestamp: 5 } : null;
+  };
+  assert.deepStrictEqual(await u.getLibraryItemsByTakenDate({ lowerBoundaryDate: 0 }), photos);
+  assert.deepStrictEqual(dates, [null, 4]);
+
+  const details = keys => keys.map(mediaKey => ({ mediaKey, fileName: 'copy.jpg', size: 1 }));
+  async function tryScan(source, overrides) {
+    const state = { opts: { ...S.opts, source, moment: true }, status: {}, groups: [], albums: [], srcSelect: menu() };
+    const reader = finder(() => ({
+      getAlbums: async () => ({ items: [album] }),
+      getAlbumPage: async () => ({ items: photos }),
+      getItemsByTakenDate: async () => ({ items: photos }),
+      getBatchMediaInfo: details, ...overrides,
+    }), state);
+    state.albumsReady = reader.loadAlbumList();
+    await reader.scan();
+    return state;
+  }
+  for (const [source, method] of [
+    ['library', 'getAlbums'], ['library', 'getItemsByTakenDate'], ['library', 'getAlbumPage'],
+    ['album', 'getAlbumPage'], ['album', 'getItemsByTakenDate'],
+  ]) {
+    for (const reply of badPages) {
+      const state = await tryScan(source, { [method]: reply });
+      assert.match(state.message, /^Scan failed: .*?(HTTP 429|incomplete|album list)/i, source + method);
+      assert.deepStrictEqual(state.groups, []);
+    }
+  }
+  for (const source of ['album', 'library']) {
+    assert.match((await tryScan(source, { getAlbumPage: async () => null })).message, /^Scan failed: .*incomplete/i);
+  }
+  assert.strictEqual((await tryScan('library', { getAlbums: async () => null })).groups.length, 1);
+  assert.match((await tryScan('library', { getItemsByTakenDate: async () => null })).message, /No photos/);
+  const emptyAlbum = { getAlbums: async () => ({ items: [{ ...album, itemCount: 0 }] }), getAlbumPage: async () => null };
+  assert.match((await tryScan('album', emptyAlbum)).message, /No photos/);
+  assert.strictEqual((await tryScan('library', emptyAlbum)).groups.length, 1);
+  // Google has no name or no size for some photos: the scan goes on without them in "Same name + size".
+  assert.strictEqual((await tryScan('library', { getBatchMediaInfo: async keys => keys.map(mediaKey => ({ mediaKey, fileName: null, size: 1 })) })).groups.length, 1);
+  // An empty page that names a next page is not the end.
+  {
+    const pages = async (ts, source, pid) => pid ? { items: photos } : { items: [], nextPageId: 'more' };
+    assert.strictEqual((await tryScan('library', { getItemsByTakenDate: pages })).groups.length, 1);
+    u.api.getItemsByTakenDate = pages;
+    assert.deepStrictEqual(await u.getLibraryItemsByTakenDate({}), photos);
+  }
+  // An album list that comes back empty on a rescan keeps the old list and stops.
+  {
+    let albums = [album];
+    const state = { opts: { ...S.opts, source: 'library', moment: true }, status: {}, groups: [], srcSelect: menu() };
+    const reader = finder(() => ({
+      getAlbums: async () => albums && { items: albums }, getAlbumPage: async () => ({ items: photos }),
+      getItemsByTakenDate: async () => ({ items: photos }), getBatchMediaInfo: details,
+    }), state);
+    state.albumsReady = reader.loadAlbumList();
+    await reader.scan();
+    albums = null;
+    await reader.scan();
+    assert.match(state.message, /^Scan failed: .*album list/i);
+    assert.strictEqual(state.albums.length, 1);
+  }
+  for (const recover of [true, false]) {
+    let attempts = 0;
+    const state = await tryScan('library', { getBatchMediaInfo: async keys => {
+      if (++attempts === 1) throw new Error('HTTP 429');
+      if (recover && attempts === 3) return details(keys);
+      return keys.map(mediaKey => ({ mediaKey }));
+    } });
+    assert.strictEqual(attempts, 3);
+    assert.strictEqual(state.groups.length, recover ? 1 : 0);
+    if (recover) assert(state.groups[0].reasons.includes('same'));
+    else assert.match(state.message, /^Scan failed:/);
+  }
+
+  {
+    const many = Array.from({ length: 3001 }, (_, i) => ({ mediaKey: String(i) }));
+    const requests = [];
+    let completed = 0;
+    const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+    const state = await tryScan('library', {
+      getItemsByTakenDate: async () => ({ items: many }),
+      getBatchMediaInfo: async keys => {
+        requests.push(keys[0]);
+        if (keys[0] === '0') return keys.map(mediaKey => ({ mediaKey }));
+        await tick();
+        completed++;
+        return details(keys);
+      },
+    });
+    assert.strictEqual(completed, 2, 'scan waits for both outstanding reads');
+    await tick();
+    assert.match(state.message, /^Scan failed:/);
+    assert.deepStrictEqual(requests, ['0', '1000', '2000', '0', '0']);
+    assert.deepStrictEqual(state.groups, []);
+  }
+
+  for (const source of ['album', 'library']) {
+    let count = 2, contents = photos;
+    const state = { opts: { ...S.opts, source }, status: {}, groups: [], srcSelect: menu() };
+    const reader = finder(() => ({
+      getAlbums: async () => {
+        if (count === null) throw new Error('HTTP 429');
+        return { items: [{ ...album, itemCount: count }] };
+      },
+      getAlbumPage: async () => ({ items: contents }),
+      getItemsByTakenDate: async () => ({ items: photos }),
+      getBatchMediaInfo: details,
+    }), state);
+    state.albumsReady = reader.loadAlbumList();
+    await reader.scan();
+    assert.strictEqual(state.groups.length, 1);
+    count = 0;
+    contents = [];
+    await reader.scan();
+    assert.match(state.message, source === 'album' ? /No photos/ : /Grouping/);
+    assert.strictEqual(state.srcSelect.value, source);
+    assert.deepStrictEqual(state.srcSelect.options.map(o => o.value), ['library', 'album']);
+    count = null;
+    await reader.scan();
+    assert.match(state.message, /^Scan failed: .*album list/i);
+    count = 2;
+    await reader.scan();
+    assert.match(state.message, /^Scan failed: .*incomplete/i);
+  }
+
   // 5. A filter must never match a photo whose details are unknown. Runs the real run logic and parsers on fake replies.
   {
     let lines = [], trashed = [], library = [], reply;
     const record = (line) => lines.push(line);
-    const app = new Function('document', 'console', `${between('const sleep = (ms)', 'const core = new Core();')}
+    const app = new Function('document', 'console', `${pageHelper + between('const sleep = (ms)', 'const core = new Core();')}
       return { Core, Api, ApiUtils, filterByLocation, libraryItemParse, albumItemParse, lockedFolderItemParse };`)({ querySelector: () => null }, { log: record, error: record });
     app.Api.prototype.makeApiRequest = async (rpcid, data) => {
       if (rpcid === 'lcxiM' || rpcid === 'EzkLib') return [library, null, null];
@@ -196,9 +373,10 @@ const pages = async (...args) => {
 
   // 7. While photos are moving to the trash, only what was confirmed at the start counts, whatever is clicked meanwhile.
   //    Runs the whole Duplicate Finder on a fake page, through its real buttons.
-  const finderSrc = between('const W = typeof unsafeWindow', '/* ------------------------------------------------------------------ launcher */');
+  const finderSrc = pageHelper + between('const W = typeof unsafeWindow', '/* ------------------------------------------------------------------ launcher */');
   class El {
     constructor(tag) { Object.assign(this, { tag, nodeType: 1, kids: [], on: {}, style: {}, className: '' }); }
+    get options() { return this.kids; }
     append(...kids) { for (const kid of kids) { if (kid instanceof El) kid.parent = this; this.kids.push(kid); } }
     get firstChild() { return this.kids[0]; }
     remove() { this.parent.kids.splice(this.parent.kids.indexOf(this), 1); }
@@ -339,7 +517,7 @@ const pages = async (...args) => {
   // 8. After Stop, nothing new starts until the old run has ended, and the old run sends no more trash requests.
   //    Runs the real toolkit code, down to the requests, on a fake page.
   const toolkitSrc = [
-    between('const sleep = (ms)', 'const core = new Core();'),
+    pageHelper + between('const sleep = (ms)', 'const core = new Core();'),
     between('function currentSource() {', 'function hasChangedFromDefault'),
     between('const actions = [', 'function showContainer('),
     between('async function refreshAlbums() {', 'function advancedSettingsListenersSetUp() {'),
@@ -431,5 +609,5 @@ const pages = async (...args) => {
     await failedRead;
     assert.strictEqual(trashRequests, 1, `${when}: a failed library read is not sent again after Stop`);
   }
-  console.log(`ok: ${Object.keys(cases).length + 3} date cases, 6 trash-list cases, 1 paged-read case, 2 scan cases, 11 missing-details cases, 1 complete-reply case, 1 stop case, 4 storage and quality cases, 3 upper-limit cases, 4 exclude-dates cases, 1 no-name case, 1 description case, 1 No-Location case, 1 location-visibility case, 3 hidden-location cases, 1 dry-run case, 2 export cases, 1 version case, 2 locked-move cases, 1 oldest-date case, 1 shared-key case, 1 saved-Keep case, 2 stopped-run cases`);
+  console.log(`ok: ${Object.keys(cases).length + 3} date cases, 6 trash-list cases, paged reads and duplicate scans, 11 missing-details cases, 1 complete-reply case, 1 stop case, 4 storage and quality cases, 3 upper-limit cases, 4 exclude-dates cases, 1 no-name case, 1 description case, 1 No-Location case, 1 location-visibility case, 3 hidden-location cases, 1 dry-run case, 2 export cases, 1 version case, 2 locked-move cases, 1 oldest-date case, 1 shared-key case, 1 saved-Keep case, 2 stopped-run cases`);
 })().catch((e) => { console.error(e); process.exit(1); });
