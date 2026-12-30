@@ -23,7 +23,7 @@ Small open items: bugs and requests that aren't in a phase of `docs/ROADMAP.md` 
 - [ ] Keep the old album list when an album refresh is stopped
   Where: googlephotos-toolkit.user.js:3027 (`refreshAlbums`), through 1710 (`getAllItems`), plus test.js. Pressing Stop during a refresh returns the albums read so far, and that partial list is saved and shown. "All" under Exclude Albums then misses albums, so an action could run on their photos. Found by reading: reproduce it first.
   Done when: a test stops a two-page refresh, and the saved album list and the dropdowns are unchanged.
-- [ ] Stop on every incomplete read
+- [x] Stop on every incomplete read
   Where: googlephotos-toolkit.user.js:1704 (`getAllItems`), 1730 (`getAllMediaInAlbumWithContext`), 2399 and 2434 (the library readers), 3265 (`loadAlbumList`) and 3282 (`scan()`), plus test.js. The Albums source logs a failed page and continues, and an empty reply in the middle of a list ends it quietly, against DECISIONS #12. From the audit, found by reading: reproduce it first.
   Done when: tests show that each reader stops on a failed page and on an empty reply to a request that carried a page token. An empty first reply also stops the read for an album listed as having items, but still counts as an empty list elsewhere. The library reader still ends normally when it runs out of photos by date. A duplicate scan stops if names and sizes are still missing after three tries, and creates no new groups.
 - [ ] Never overwrite or lose a duplicate decision without a message
