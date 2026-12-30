@@ -75,6 +75,8 @@
 
 function checkedPage(page, requestedToken, itemCount = 0) {
     // A date-only request can legitimately run past the oldest photo.
+    // An empty page that names a next page is not the end: the caller goes on.
+    if (page?.nextPageId) return { ...page, items: page.items ?? [] };
     if (!page?.items?.length && !requestedToken && itemCount > 0) {
         throw new Error('Incomplete list. Google Photos returned no items for a list that should contain photos. If you emptied an album selected in Albums or Exclude Albums, click Refresh Albums and try again.');
     }
@@ -3314,6 +3316,7 @@ function checkedPage(page, requestedToken, itemCount = 0) {
     try {
       let pid = null; const out = [];
       do { const p = checkedPage(await api().getAlbums(pid), pid); pid = p.nextPageId || null; out.push(...(p.items || []).filter(a => !a.isShared)); } while (pid);
+      if (!out.length && S.albums?.length) throw new Error('the album list came back empty');
       S.albums = out;
       S.srcSelect.options.length = 1; // Keep Whole library.
       for (const a of out.sort((x, y) => lower(x.title).localeCompare(lower(y.title)))) S.srcSelect.append(h('option', { value: a.mediaKey }, `Album: ${a.title} (${a.itemCount ?? '?'})`));
@@ -3321,7 +3324,7 @@ function checkedPage(page, requestedToken, itemCount = 0) {
     } catch (e) {
       // without the list, "add kept photo to the albums of removed copies" would silently do nothing; apply() refuses instead
       S.albumsFailed = true; console.error('[duplicate finder] album list', e);
-      S.status.textContent = 'Could not read your album list. Try scanning again.';
+      S.status.textContent = 'Could not read your album list. Try scanning again. If you deleted all your albums, reload the page.';
     }
   }
 
@@ -3366,7 +3369,7 @@ function checkedPage(page, requestedToken, itemCount = 0) {
           if (failed()) return;
           try {
             const reply = await A.getBatchMediaInfo(missing);
-            for (const x of reply || []) if (x?.fileName && x.size != null) info.set(x.mediaKey, x);
+            for (const x of reply || []) if (x?.fileName || x?.size != null) info.set(x.mediaKey, x);
           } catch (e) {
             if (attempt === 3) throw e;
           }
