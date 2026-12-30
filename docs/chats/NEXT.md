@@ -1,6 +1,6 @@
 # Start here
 
-Last updated: 2026-12-28. **Where we are:** v3.4.4 is the latest version, released 2026-12-27; every must-have in `docs/PRODUCT.md` is built. The project template was added on 2026-12-24.
+Last updated: 2026-12-30. **Where we are:** v3.4.4 is the latest version, released 2026-12-27; every must-have in `docs/PRODUCT.md` is built. The project template was added on 2026-12-24.
 
 **Next:**
 
