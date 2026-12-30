@@ -77,10 +77,11 @@ function checkedPage(page, requestedToken, itemCount = 0) {
     // A date-only request can legitimately run past the oldest photo.
     // An empty page that names a next page is not the end: the caller goes on.
     if (page?.nextPageId) return { ...page, items: page.items ?? [] };
+    itemCount = page?.itemCount ?? itemCount; // the saved count is old: you may have emptied the album since
     if (!page?.items?.length && !requestedToken && itemCount > 0) {
         throw new Error('Incomplete list. Google Photos returned no items for a list that should contain photos. If you emptied an album selected in Albums or Exclude Albums, click Refresh Albums and try again.');
     }
-    if (!page?.items?.length && (requestedToken || page?.itemCount > 0)) {
+    if (!page?.items?.length && requestedToken) {
         throw new Error('Incomplete list from Google Photos. Try again.');
     }
     return page ?? { items: [] };
@@ -3375,7 +3376,7 @@ function checkedPage(page, requestedToken, itemCount = 0) {
           }
           missing = missing.filter(key => !info.has(key));
           if (!missing.length) break;
-          if (attempt === 3) throw new Error('Could not read all file names and sizes. Try again.');
+          if (attempt === 3) throw new Error(`Could not read the name or size of ${missing.length} item(s). Try again. The first one: https://photos.google.com/photo/${missing[0]}`);
           await new Promise(z => setTimeout(z, 1500));
         }
         if (failed()) return;
@@ -3403,7 +3404,7 @@ function checkedPage(page, requestedToken, itemCount = 0) {
       const inAlbums = new Map(), albumTitle = {};
       await pool(S.albums, 3, async a => {
         albumTitle[a.mediaKey] = a.title; let pid = null;
-        do { const p = checkedPage(await A.getAlbumPage(a.mediaKey, pid), pid, a.itemCount); pid = p.nextPageId || null;
+        do { let p; try { p = checkedPage(await A.getAlbumPage(a.mediaKey, pid), pid, a.itemCount); } catch (e) { throw new Error(`Album "${a.title}": ${e.message}`); } pid = p.nextPageId || null;
           for (const it of p.items || []) (inAlbums.get(it.dedupKey) || inAlbums.set(it.dedupKey, new Set()).get(it.dedupKey)).add(a.mediaKey); } while (pid);
       });
       setStatus('Grouping…');

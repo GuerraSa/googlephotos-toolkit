@@ -148,6 +148,8 @@ const pages = async (...args) => {
     assert.deepStrictEqual(await include(), []);
     assert.deepStrictEqual(await exclude(), photos);
   }
+  u.api.getAlbumPage = async () => ({ itemCount: 0, items: [] });
+  assert.deepStrictEqual(await u.getAllMediaInAlbum('album', 2), [], 'emptied since the last album refresh');
   u.api.getAlbumPage = async () => ({ itemCount: 2, items: [] });
   await assert.rejects(u.getAllMediaInAlbum('album'), /incomplete/i);
   const dates = [];
