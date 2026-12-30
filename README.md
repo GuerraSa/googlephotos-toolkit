@@ -77,7 +77,7 @@ Shared albums, partner-shared items and the Locked Folder are separate sources. 
 
 ## Development
 
-`node test.js` checks the date-from-filename parser and the duplicate finder's trash list and move to trash, among others. Run it before each release.
+`node test.js` tests the riskiest parts of the script with fake replies, never your real library. [Phase 1 of the roadmap](docs/ROADMAP.md) lists what it covers. Run it before each release.
 
 ## How this repo works
 

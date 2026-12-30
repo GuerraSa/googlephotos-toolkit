@@ -1,6 +1,6 @@
 # Start here
 
-Last updated: 2026-12-28. **Where we are:** v3.4.4 is the latest version, released 2026-12-27; every must-have in `docs/PRODUCT.md` is built. The project template was added on 2026-12-24.
+Last updated: 2026-12-30. **Where we are:** v3.4.4 is the latest version, released 2026-12-27; every must-have in `docs/PRODUCT.md` is built. The project template was added on 2026-12-24.
 
 **Next:**
 
@@ -10,6 +10,7 @@ How we got here, newest first: `docs/chats/history.md`, and each chat's report i
 
 ## Waiting on the owner
 
+- Closing Phase 0 requires a record that `/ponytail:ponytail-review` ran on a merged pull request that passed CI and `/code-review high`. [#4](https://github.com/GuerraSa/googlephotos-toolkit/pull/4) and [#5](https://github.com/GuerraSa/googlephotos-toolkit/pull/5) both merged and passed CI and `/code-review high`. If either description records the missing review, tick the CI item in `docs/ROADMAP.md` and link that pull request. Otherwise, use the next merged pull request that passes CI and both reviews.
 - After updating to v3.4.4: check the Duplicates tab once (the "v3.4.3 and older" item under Known problems says why).
 - Trying each new version on the real library, with Dry run first: no check can reach Google Photos. v3.4.2, v3.4.3 and v3.4.4 have not been tried there yet.
 
