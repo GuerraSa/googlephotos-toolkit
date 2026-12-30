@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Google Photos Toolkit (patched)
 // @description Bulk organize your media: find space hogs, items not in albums, duplicates, bulk delete. Patched GPTK 3.3.0 + duplicate finder.
-// @version     3.4.4
+// @version     3.4.5
 // @author      xob0t (original); GuerraSa (patches, duplicate finder)
 // @homepageURL https://github.com/GuerraSa/googlephotos-toolkit#readme
 // @supportURL  https://github.com/GuerraSa/googlephotos-toolkit/issues
@@ -90,7 +90,7 @@ function checkedPage(page, requestedToken, itemCount = 0) {
 (function () {
   'use strict';
 
-  const GPTK_VERSION = '3.4.4';
+  const GPTK_VERSION = '3.4.5';
   const HOMEPAGE = 'https://github.com/xob0t/Google-Photos-Toolkit#readme';
 
   var gptkMainTemplate = (`
