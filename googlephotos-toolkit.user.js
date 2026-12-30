@@ -20,6 +20,9 @@
 // ==/UserScript==
 //
 // 3.4.5
+//  - FIX: explain when to refresh the saved album list after emptying an album.
+//  - FIX: refresh album counts on every duplicate scan and wait for outstanding reads before reporting failure.
+//  - FIX: stop on incomplete pages and known nonempty albums returning no photos. Duplicate scans stop if file names or sizes are still missing after three attempts.
 //  - FIX: filters could match photos with unknown details. A run now stops if Google leaves any photo out of the details reply; "Size: Less than", "Max Width", "Max Height", Space, Quality and an excluded date range skip unknown values; the filename filter skips photos with no name; the location filter is offered only for Library, Search and Favorites, and a run on another source is refused while one is still set.
 //  - FIX: after Stop, a new run or an album refresh could start while the old run was still ending, and the old run then carried on, even if it was trashing. Both now wait until the old run has ended, and a stopped run no longer sends a failed action again.
 // 3.4.4
@@ -69,6 +72,18 @@
 //  - NEW: Esc closes the window; filter preview updates while typing; log is capped at 3000 lines.
 //  - PERF: albums / shared links are fetched one at a time to avoid rate limits; retries use
 //          exponential backoff with jitter and do not retry on permanent 4xx errors.
+
+function checkedPage(page, requestedToken, itemCount = 0) {
+    // A date-only request can legitimately run past the oldest photo.
+    if (!page?.items?.length && !requestedToken && itemCount > 0) {
+        throw new Error('Incomplete list. Google Photos returned no items for a list that should contain photos. If you emptied an album selected in Albums or Exclude Albums, click Refresh Albums and try again.');
+    }
+    if (!page?.items?.length && (requestedToken || page?.itemCount > 0)) {
+        throw new Error('Incomplete list from Google Photos. Try again.');
+    }
+    return page ?? { items: [] };
+}
+
 (function () {
   'use strict';
 
@@ -1712,7 +1727,7 @@
           let nextPageId;
           do {
               if (!this.core.isProcessRunning) return items;
-              const page = await apiMethod.call(this.api, ...args, nextPageId);
+              const page = checkedPage(await apiMethod.call(this.api, ...args, nextPageId), nextPageId);
               if (page?.items?.length > 0) {
                   log(`Found ${page.items.length} items`);
                   items.push(...page.items);
@@ -1727,31 +1742,25 @@
       async getAllSharedLinks() {
           return this.getAllItems(this.api.getSharedLinks.bind(this.api));
       }
-      async getAllMediaInSharedLink(sharedLinkId) {
-          return this.getAllItems(this.api.getAlbumPage.bind(this.api), sharedLinkId);
+      async getAllMediaInSharedLink(sharedLinkId, itemCount = 0) {
+          return this.getAllMediaInAlbum(sharedLinkId, itemCount);
       }
-      async getAllMediaInAlbum(albumMediaKey) {
-          return this.getAllItems(this.api.getAlbumPage.bind(this.api), albumMediaKey);
+      async getAllMediaInAlbum(albumMediaKey, itemCount = 0) {
+          return (await this.getAllMediaInAlbumWithContext(albumMediaKey, itemCount)).items;
       }
-      async getAllMediaInAlbumWithContext(albumMediaKey) {
+      async getAllMediaInAlbumWithContext(albumMediaKey, itemCount = 0) {
           const items = [];
           let title;
           let nextPageId = null;
           do {
               if (!this.core.isProcessRunning) return { title, items };
-              try {
-                  const page = await this.api.getAlbumPage(albumMediaKey, nextPageId);
-                  title ??= page?.title;
-                  if (page?.items?.length > 0) {
-                      log(`Found ${page.items.length} items`);
-                      items.push(...page.items);
-                  }
-                  nextPageId = page?.nextPageId ?? null;
+              const page = checkedPage(await this.api.getAlbumPage(albumMediaKey, nextPageId), nextPageId, itemCount);
+              title ??= page.title;
+              if (page.items?.length > 0) {
+                  log(`Found ${page.items.length} items`);
+                  items.push(...page.items);
               }
-              catch (error) {
-                  log(`Error fetching album page, stopping here: ${errorMessage(error)}`, 'error');
-                  break;
-              }
+              nextPageId = page.nextPageId ?? null;
           } while (nextPageId);
           return { title, items };
       }
@@ -1884,7 +1893,7 @@
           await this.executeWithConcurrency(addItemFunction, this.operationSize, mediaKeyArray, targetAlbum.mediaKey);
           if (!preserveOrder || !this.core.isProcessRunning) return;
           log('Setting album item order');
-          const albumItems = await this.getAllMediaInAlbum(targetAlbum.mediaKey);
+          const albumItems = await this.getAllMediaInAlbum(targetAlbum.mediaKey, targetAlbum.itemCount);
           const orderMap = new Map(mediaItems.map((item, index) => [item.dedupKey, index]));
           // Only the items we just added are moved. 3.3.0 also re-positioned every item that was
           // already in the album, costing one request per existing item.
@@ -2291,7 +2300,7 @@
                   for (const sharedLink of sharedLinks) {
                       if (!this.isProcessRunning) break;
                       log('Getting shared link items');
-                      items.push(...await this.apiUtils.getAllMediaInSharedLink(sharedLink.linkId));
+                      items.push(...await this.apiUtils.getAllMediaInSharedLink(sharedLink.linkId, sharedLink.itemCount));
                   }
                   return items;
               },
@@ -2299,11 +2308,14 @@
                   if (!filter.albumsInclude) throw new Error('No target album selected');
                   const albumMediaKeys = Array.isArray(filter.albumsInclude) ? filter.albumsInclude : [filter.albumsInclude];
                   // Only trust a known boolean isShared; unknown values are resolved by re-fetching albums.
-                  const sharedByAlbumKey = new Map((getFromStorage('albums') ?? [])
+                  const cached = getFromStorage('albums') ?? [];
+                  const counts = new Map(cached.map(album => [album.mediaKey, album.itemCount]));
+                  const sharedByAlbumKey = new Map(cached
                       .filter((album) => typeof album.isShared === 'boolean')
                       .map((album) => [album.mediaKey, album.isShared]));
                   if (albumMediaKeys.some((key) => !sharedByAlbumKey.has(key))) {
                       for (const album of await this.apiUtils.getAllAlbums()) {
+                          if (album.itemCount != null) counts.set(album.mediaKey, album.itemCount);
                           if (typeof album.isShared === 'boolean') sharedByAlbumKey.set(album.mediaKey, album.isShared);
                       }
                   }
@@ -2311,7 +2323,7 @@
                   for (const albumMediaKey of albumMediaKeys) {
                       if (!this.isProcessRunning) break;
                       log('Getting album items');
-                      const { title, items: albumItems } = await this.apiUtils.getAllMediaInAlbumWithContext(albumMediaKey);
+                      const { title, items: albumItems } = await this.apiUtils.getAllMediaInAlbumWithContext(albumMediaKey, counts.get(albumMediaKey));
                       for (const item of albumItems) {
                           items.push({
                               ...item,
@@ -2373,10 +2385,11 @@
       }
       async excludeAlbumItems(mediaItems, filter) {
           const albumMediaKeys = Array.isArray(filter.albumsExclude) ? filter.albumsExclude : [filter.albumsExclude ?? ''];
+          const counts = new Map((getFromStorage('albums') ?? []).map(album => [album.mediaKey, album.itemCount]));
           const excludeKeys = new Set();
           for (const albumMediaKey of albumMediaKeys) {
               log('Getting album items to exclude');
-              for (const item of await this.apiUtils.getAllMediaInAlbum(albumMediaKey)) excludeKeys.add(item.dedupKey);
+              for (const item of await this.apiUtils.getAllMediaInAlbum(albumMediaKey, counts.get(albumMediaKey))) excludeKeys.add(item.dedupKey);
           }
           log('Excluding album items');
           const result = mediaItems.filter((mediaItem) => !excludeKeys.has(mediaItem.dedupKey));
@@ -2388,7 +2401,7 @@
           const excludeKeys = new Set();
           for (const sharedLink of await this.apiUtils.getAllSharedLinks()) {
               if (!this.isProcessRunning) break;
-              for (const item of await this.apiUtils.getAllMediaInSharedLink(sharedLink.linkId)) excludeKeys.add(item.dedupKey);
+              for (const item of await this.apiUtils.getAllMediaInSharedLink(sharedLink.linkId, sharedLink.itemCount)) excludeKeys.add(item.dedupKey);
           }
           log('Excluding shared items');
           const result = mediaItems.filter((mediaItem) => !excludeKeys.has(mediaItem.dedupKey));
@@ -2425,8 +2438,7 @@
           let nextPageId = null;
           let nextPageTimestamp = hasRange && include && hi !== Infinity ? hi : null;
           while (this.isProcessRunning) {
-              const page = await this.api.getItemsByTakenDate(nextPageTimestamp, source, nextPageId);
-              if (!page) break;
+              const page = checkedPage(await this.api.getItemsByTakenDate(nextPageTimestamp, source, nextPageId), nextPageId);
               const raw = page.items ?? [];
               const prevTimestamp = nextPageTimestamp;
               nextPageId = page.nextPageId ?? null;
@@ -2454,8 +2466,7 @@
           let nextPageId = null;
           do {
               if (!this.isProcessRunning) return mediaItems;
-              const mediaPage = await this.api.getItemsByUploadedDate(nextPageId);
-              if (!mediaPage) break;
+              const mediaPage = checkedPage(await this.api.getItemsByUploadedDate(nextPageId), nextPageId);
               nextPageId = mediaPage.nextPageId ?? null;
               const items = mediaPage.items ?? [];
               if (!items.length) continue;
@@ -3179,7 +3190,17 @@
   const fmtDate = (ms, offMs) => { if (!ms) return '—'; const d = new Date(ms + (offMs || 0)); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; };
   const fmtBytes = (b) => b == null ? '—' : b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : b < 1073741824 ? (b / 1048576).toFixed(1) + ' MB' : (b / 1073741824).toFixed(2) + ' GB';
   const chunks = (a, n) => { const o = []; for (let i = 0; i < a.length; i += n) o.push(a.slice(i, i + n)); return o; };
-  const pool = async (list, n, fn) => { let i = 0; await Promise.all(Array.from({ length: n }, async () => { while (i < list.length) { const k = i++; await fn(list[k], k); } })); };
+  const pool = async (list, n, fn) => {
+    let i = 0, failure;
+    const failed = () => !!failure;
+    await Promise.all(Array.from({ length: n }, async () => {
+      while (!failed() && i < list.length) {
+        try { await fn(list[i++], failed); }
+        catch (error) { failure ??= { error }; }
+      }
+    }));
+    if (failure) throw failure.error;
+  };
   const thumb = (u, s) => u ? u.replace(/=[^/]*$/, '') + `=w${s}-h${s}` : '';
   const lower = (s) => (s || '').toLowerCase();
   const stemOf = (n) => lower(n).replace(/\.[^.]+$/, '').replace(/\s*\(\d+\)$/, '').replace(/[_ -](copy|edited)$/, '');
@@ -3289,15 +3310,18 @@
       h('button', { class: 'btn', onclick: () => { root.style.display = 'none'; } }, 'Close'));
   }
   async function loadAlbumList() {
+    S.albumsFailed = false;
     try {
       let pid = null; const out = [];
-      do { const p = await api().getAlbums(pid); if (!p) break; pid = p.nextPageId || null; out.push(...(p.items || []).filter(a => !a.isShared)); } while (pid);
+      do { const p = checkedPage(await api().getAlbums(pid), pid); pid = p.nextPageId || null; out.push(...(p.items || []).filter(a => !a.isShared)); } while (pid);
       S.albums = out;
+      S.srcSelect.options.length = 1; // Keep Whole library.
       for (const a of out.sort((x, y) => lower(x.title).localeCompare(lower(y.title)))) S.srcSelect.append(h('option', { value: a.mediaKey }, `Album: ${a.title} (${a.itemCount ?? '?'})`));
+      S.srcSelect.value = S.opts.source;
     } catch (e) {
       // without the list, "add kept photo to the albums of removed copies" would silently do nothing; apply() refuses instead
       S.albumsFailed = true; console.error('[duplicate finder] album list', e);
-      S.status.textContent = 'Could not read your album list. Reload the page before removing duplicates.';
+      S.status.textContent = 'Could not read your album list. Try scanning again.';
     }
   }
 
@@ -3309,21 +3333,25 @@
     if (scanning || applying) return; scanning = true;
     const o = { ...S.opts }, A = api();
     try {
+      await S.albumsReady;
+      await loadAlbumList();
+      if (S.albumsFailed) throw new Error('Could not read your album list. Try scanning again.');
       // 1. items
       let list = [];
       if (o.source === 'library') {
         let pid = null, ts = null;
         do {
-          const p = await A.getItemsByTakenDate(ts, null, pid); if (!p) break;
+          const p = checkedPage(await A.getItemsByTakenDate(ts, null, pid), pid);
           pid = p.nextPageId || null; ts = Number.isFinite(p.lastItemTimestamp) ? p.lastItemTimestamp - 1 : null;
           list.push(...(p.items || [])); setStatus(`Reading your library… ${list.length.toLocaleString()} items`);
         } while (pid);
       } else {
         let pid = null;
-        do { const p = await A.getAlbumPage(o.source, pid); if (!p) break; pid = p.nextPageId || null; list.push(...(p.items || [])); setStatus(`Reading the album… ${list.length}`); } while (pid);
+        const album = S.albums.find(a => a.mediaKey === o.source);
+        do { const p = checkedPage(await A.getAlbumPage(o.source, pid), pid, album?.itemCount); pid = p.nextPageId || null; list.push(...(p.items || [])); setStatus(`Reading the album… ${list.length}`); } while (pid);
         // album items carry album-scoped keys: find their library entries by dedupKey
         const want = new Set(list.map(i => i.dedupKey)); const lib = new Map(); let pid2 = null, ts = null;
-        do { const p = await A.getItemsByTakenDate(ts, null, pid2); if (!p) break; pid2 = p.nextPageId || null; ts = Number.isFinite(p.lastItemTimestamp) ? p.lastItemTimestamp - 1 : null;
+        do { const p = checkedPage(await A.getItemsByTakenDate(ts, null, pid2), pid2); pid2 = p.nextPageId || null; ts = Number.isFinite(p.lastItemTimestamp) ? p.lastItemTimestamp - 1 : null;
           for (const it of p.items || []) if (want.has(it.dedupKey)) lib.set(it.dedupKey, it); setStatus(`Matching album photos to your library… ${lib.size}/${want.size}`); } while (pid2 && lib.size < want.size);
         list = [...lib.values()];
       }
@@ -3332,9 +3360,22 @@
       if (!list.length) { setStatus('No photos found for that choice.'); return; }
       // 2. names + sizes
       const info = new Map(); let done = 0;
-      await pool(chunks(list.map(i => i.mediaKey), 1000), 3, async c => {
-        let r = null; for (let t = 0; t < 3 && !r; t++) { try { r = await A.getBatchMediaInfo(c); } catch (e) { await new Promise(z => setTimeout(z, 1500)); } }
-        for (const x of r || []) info.set(x.mediaKey, x);
+      await pool(chunks(list.map(i => i.mediaKey), 1000), 3, async (c, failed) => {
+        let missing = c;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          if (failed()) return;
+          try {
+            const reply = await A.getBatchMediaInfo(missing);
+            for (const x of reply || []) if (x?.fileName && x.size != null) info.set(x.mediaKey, x);
+          } catch (e) {
+            if (attempt === 3) throw e;
+          }
+          missing = missing.filter(key => !info.has(key));
+          if (!missing.length) break;
+          if (attempt === 3) throw new Error('Could not read all file names and sizes. Try again.');
+          await new Promise(z => setTimeout(z, 1500));
+        }
+        if (failed()) return;
         done += c.length; setStatus(`Reading file names and sizes… ${done.toLocaleString()}/${list.length.toLocaleString()}`, done / list.length);
       });
       S.groups = []; // they point into the old S.items: if this scan fails from here on, they would name other photos
@@ -3356,14 +3397,15 @@
       }
       // 4. albums each item is in (to carry them over to the kept photo)
       setStatus('Reading albums…');
-      await S.albumsReady;
-      S.inAlbums = new Map(); S.albumTitle = {};
+      const inAlbums = new Map(), albumTitle = {};
       await pool(S.albums, 3, async a => {
-        S.albumTitle[a.mediaKey] = a.title; let pid = null;
-        do { const p = await A.getAlbumPage(a.mediaKey, pid); if (!p) break; pid = p.nextPageId || null;
-          for (const it of p.items || []) (S.inAlbums.get(it.dedupKey) || S.inAlbums.set(it.dedupKey, new Set()).get(it.dedupKey)).add(a.mediaKey); } while (pid);
+        albumTitle[a.mediaKey] = a.title; let pid = null;
+        do { const p = checkedPage(await A.getAlbumPage(a.mediaKey, pid), pid, a.itemCount); pid = p.nextPageId || null;
+          for (const it of p.items || []) (inAlbums.get(it.dedupKey) || inAlbums.set(it.dedupKey, new Set()).get(it.dedupKey)).add(a.mediaKey); } while (pid);
       });
       setStatus('Grouping…');
+      // Workers from a failed scan must never write into a later scan's album list.
+      S.inAlbums = inAlbums; S.albumTitle = albumTitle;
       await group(o);
       S.filter = 'open'; S.page = 0;
       S.status.textContent = `${S.items.length.toLocaleString()} items scanned · ${S.groups.length} groups`;
@@ -3507,7 +3549,7 @@
     // the run uses only this copy of what is confirmed below, never the live selection or options
     const { keepAlbums, oldestDate } = S, going = new Set(tt.map(x => x.it));
     const jobs = [...new Set(tt.map(x => x.g))].map(g => { const all = g.ids.map(i => S.items[i]); return { g, all, keep: [...g.keep].map(i => S.items[i]), drop: all.filter(it => going.has(it)) }; });
-    if (keepAlbums && S.albumsFailed) { alert('Your album list could not be read, so kept photos cannot be added to the albums of removed copies.\nReload the page and scan again, or untick "Add kept photo to the albums of removed copies".'); return; }
+    if (keepAlbums && S.albumsFailed) { alert('Your album list could not be read, so kept photos cannot be added to the albums of removed copies.\nScan again, or untick "Add kept photo to the albums of removed copies".'); return; }
     if (!confirm(`Move ${tt.length} duplicate(s) from ${jobs.length} group(s) to Google Photos trash?` +
       (keepAlbums ? '\nKept photos will first be added to the albums the removed copies were in.' : '') +
       (oldestDate ? '\nKept photos will get the oldest date taken in their group.' : '') + '\nYou can restore them from the trash for 60 days.')) return;

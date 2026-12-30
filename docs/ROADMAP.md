@@ -22,10 +22,12 @@ Phases in order. Build only what the current phase needs. Tick an item when it's
 **Done when:** a pull request goes through both reviews and CI and is merged.
 
 ## Phase 1 — Tests for the code that changes the library
-Today `test.js` covers dates from filenames, a failed page read, a failed duplicate scan, filters on photos with missing or unknown details (size, width, height, storage, quality, date, name, description, location), where the location filter is offered and how a hidden selection blocks a run, Dry run and metadata export when details can't be read, the version in the footer, stopped runs and album refreshes, and the Duplicate Finder's trash list, move to trash and saved decisions.
-- [ ] The filters: each one keeps and drops the right items, including items with missing details
+Today `test.js` covers dates from filenames, incomplete page reads, failed duplicate scans, every filter, every source with every action, filters on photos with missing or unknown details (size, width, height, storage, quality, date, name, description, location), where the location filter is offered and how a hidden selection blocks a run, Dry run and metadata export when details can't be read, the version in the footer, stopped runs and album refreshes, and the Duplicate Finder's trash list, move to trash and saved decisions.
+- [x] The filters: each one keeps and drops the right items, including items with missing details
+  - 2026-12-30
 - [x] The Duplicate Finder's "Move to trash": album carry-over, oldest date, and a failure halfway
-- [ ] Which actions are allowed for which source (`isActionAllowed`)
+- [x] Which actions are allowed for which source (`isActionAllowed`)
+  - 2026-12-30
 
 **Done when:** `test.js` covers each with fake replies instead of Google's, and each test fails when its code is broken on purpose.
 

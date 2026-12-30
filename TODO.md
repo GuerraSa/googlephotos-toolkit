@@ -23,7 +23,7 @@ Small open items: bugs and requests that aren't in a phase of `docs/ROADMAP.md` 
 - [ ] Keep the old album list when an album refresh is stopped
   Where: googlephotos-toolkit.user.js:3027 (`refreshAlbums`), through 1710 (`getAllItems`), plus test.js. Pressing Stop during a refresh returns the albums read so far, and that partial list is saved and shown. "All" under Exclude Albums then misses albums, so an action could run on their photos. Found by reading: reproduce it first.
   Done when: a test stops a two-page refresh, and the saved album list and the dropdowns are unchanged.
-- [ ] Stop on every incomplete read
+- [x] Stop on every incomplete read
   Where: googlephotos-toolkit.user.js:1704 (`getAllItems`), 1730 (`getAllMediaInAlbumWithContext`), 2399 and 2434 (the library readers), 3265 (`loadAlbumList`) and 3282 (`scan()`), plus test.js. The Albums source logs a failed page and continues, and an empty reply in the middle of a list ends it quietly, against DECISIONS #12. From the audit, found by reading: reproduce it first.
   Done when: tests show that each reader stops on a failed page and on an empty reply to a request that carried a page token. An empty first reply also stops the read for an album listed as having items, but still counts as an empty list elsewhere. The library reader still ends normally when it runs out of photos by date. A duplicate scan stops if names and sizes are still missing after three tries, and creates no new groups.
 - [ ] Never overwrite or lose a duplicate decision without a message
@@ -38,7 +38,7 @@ Small open items: bugs and requests that aren't in a phase of `docs/ROADMAP.md` 
 - [ ] Protect the Duplicate Finder's log against spreadsheet formulas
   Where: googlephotos-toolkit.user.js:3509 (`downloadLog`). It only doubles quotes, so a photo whose file name starts with `=`, `+`, `-` or `@` puts a cell in the log that a spreadsheet can read as a formula. The metadata export already prevents this in `toCsvValue` (line 1643). Reproduced in Node with a made-up name.
   Done when: a test downloads a log with such names and those cells start with a single quote, while ordinary names are unchanged.
-- [ ] Finish Phase 1's tests and check the whole script
+- [x] Finish Phase 1's tests and check the whole script
   Where: test.js, scripts/checks.sh:67 and Phase 1 in docs/ROADMAP.md. Do it after the photo-safety fixes above, so the tests don't lock in those bugs.
   Done when: tests cover each remaining filter and every source with every action (`isActionAllowed`), and each test fails when its code is broken on purpose. `scripts/checks.sh` also runs `node --check googlephotos-toolkit.user.js`. The Phase 1 items are ticked.
 - [x] Close Phase 0 and correct the documents
